@@ -443,3 +443,24 @@ fn builtin_extension_dialects() {
     let bad = src.replace("th.sync.i", "th.sync.nope");
     assert!(reg.parse(&bad).is_err());
 }
+
+/// 参数全是整数寄存器的伪指令也走官方插件方言：`zicsr.rdcycle` / `zicsr.rdcycleh` 落成那条伪指令。
+#[test]
+fn builtin_dialect_register_pseudo() {
+    use riscvc::feature::builtin::ZICSR;
+    let src = r#"
+"llvm.func"() <{function_type = !llvm.func<i32 ()>, linkage = #llvm.linkage<external>, sym_name = "cycles"}> ({
+  %lo = "zicsr.rdcycle"() : () -> i32
+  %hi = "zicsr.rdcycleh"() : () -> i32
+  %s = "llvm.add"(%lo, %hi) : (i32, i32) -> i32
+  "llvm.return"(%s) : (i32) -> ()
+}) : () -> ()
+"#;
+    let mut reg = Registry::default();
+    reg.dialect(&ZICSR);
+    let target = riscvc::feature::Target::default().with_all(&[&ZICSR]);
+    let opts = riscvc::codegen::Options { target, ..Default::default() };
+    let asm = reg.parse(src).unwrap().compile_with(&opts).unwrap();
+    assert!(asm.contains("rdcycle\t") && asm.contains("rdcycleh\t"), "{asm}");
+    assert!(reg.parse(&src.replace("rdcycleh", "csrr")).is_err(), "带 CSR 号的伪指令不是纯寄存器，不收");
+}

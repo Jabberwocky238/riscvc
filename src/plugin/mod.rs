@@ -48,7 +48,7 @@ impl Dialect for Llvm {
 }
 
 /// ⭐ 内置扩展的官方插件方言：命名空间 = 扩展名（`xtheadsync`、`xtheadcmo`、`m` …），op = `<扩展名>.<助记符>`
-/// （`xtheadsync.th.sync.i`、`xtheadcmo.th.dcache.ipa %line`），⛔ 表里没有的助记符；下降成 [`Op::Custom`](crate::ir::Op::Custom)，
+/// （`xtheadsync.th.sync.i`、`xtheadcmo.th.dcache.ipa %line`；参数全是整数寄存器的伪指令也收，如 `zicsr.rdcycle`），⛔ 表里没有的助记符；下降成 [`Op::Custom`](crate::ir::Op::Custom)，
 /// 选指令走同一个模块（[`crate::ext::Module::select`]）。用法：`reg.dialect(&builtin::XTHEADSYNC)`，并把模块挂进目标。
 impl<T: crate::ext::Semantics> Dialect for crate::ext::Std<T> {
     fn namespace(&self) -> &str {
@@ -57,7 +57,7 @@ impl<T: crate::ext::Semantics> Dialect for crate::ext::Std<T> {
 
     fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error> {
         let name = &*cx.op().name;
-        let known = name.strip_prefix(self.namespace()).and_then(|m| m.strip_prefix('.')).is_some_and(|m| m.parse::<T>().is_ok());
+        let known = name.strip_prefix(self.namespace()).and_then(|m| m.strip_prefix('.')).is_some_and(|m| m.parse::<T>().is_ok() || crate::ext::Std::<T>::knows_register_pseudo(m));
         if !known {
             return Err(Error::Op { op: String::from(name), why: format!("`{}` 扩展里没有这条指令", self.namespace()) });
         }

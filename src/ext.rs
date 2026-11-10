@@ -308,6 +308,21 @@ impl<T> Default for Std<T> {
 }
 
 impl<T: Semantics> Std<T> {
+    /// 参数全是整数寄存器的伪指令（`rdcycle $rd:x`）的（参数个数, 展开的指令条数）：插件方言与选指令照真指令收。
+    fn register_pseudo(mnemonic: &str) -> Option<(usize, usize)> {
+        T::PSEUDOS.iter().find_map(|(pat, exp)| {
+            let params = pat.strip_prefix(mnemonic).filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))?;
+            let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+            params.iter().all(|p| p.ends_with(":x")).then(|| (params.len(), exp.lines().count()))
+        })
+    }
+
+    /// `mnemonic` 是参数全是整数寄存器的伪指令（插件方言收它）。
+    #[must_use]
+    pub fn knows_register_pseudo(mnemonic: &str) -> bool {
+        Self::register_pseudo(mnemonic).is_some()
+    }
+
     fn word(bytes: &[u8]) -> u32 {
         let mut w = [0; 4];
         let n = bytes.len().min(4);
@@ -360,16 +375,24 @@ impl<T: Semantics> Module for Std<T> {
 
     /// ⭐ `<扩展名>.<助记符>`（`xtheadsync.th.sync.i`、`xtheadcmo.th.dcache.cipa %a`）⇒ 这一条：
     /// 结果（有的话）是 rd，操作数依次是 rs1、rs2 …，全是整数寄存器、交给分配器。
+    /// 参数全是整数寄存器的伪指令（`zicsr.rdcycle`）也收，照模板展开。
     /// ⚠ 只管纯寄存器的格式：带立即数 / 浮点寄存器的发出来汇编器会报错（⛔ 静默编错）。
     fn select(&self, cx: &mut Sel<'_, '_>) -> Option<Result<(), String>> {
         let m = cx.name().strip_prefix(self.name())?.strip_prefix('.')?;
-        let op: T = m.parse().ok()?;
-        let template = op.name().to_owned();
+        let (template, params, count) = match m.parse::<T>() {
+            Ok(op) => (op.name().to_owned(), None, 1),
+            Err(_) => Self::register_pseudo(m).map(|(params, count)| (m.to_owned(), Some(params), count))?,
+        };
         Some((|| {
             let uses = (0..cx.arity()).map(|n| cx.reg(n)).collect::<Result<Vec<_>, _>>()?;
             let def = cx.has_result().then(|| cx.temp(false));
-            let slots = vec!["x{}"; def.iter().count() + uses.len()].join(", ");
-            cx.emit(&if slots.is_empty() { template } else { format!("{template}\t{slots}") }, 4, def.as_slice(), &uses);
+            let slots = def.iter().count() + uses.len();
+            if params.is_some_and(|p| p != slots) {
+                return Err(format!("伪指令 `{template}` 要 {} 个寄存器（结果 + 操作数），给了 {slots} 个", params.unwrap_or(0)));
+            }
+            let slots = vec!["x{}"; slots].join(", ");
+            let bytes = u32::try_from(4 * count).map_err(|_| format!("伪指令 `{template}` 展开太长"))?;
+            cx.emit(&if slots.is_empty() { template } else { format!("{template}\t{slots}") }, bytes, def.as_slice(), &uses);
             if def.is_some() {
                 cx.bind(def.as_slice());
             }
