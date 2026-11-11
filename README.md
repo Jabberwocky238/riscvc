@@ -68,7 +68,7 @@ derived from the target, `feature::Target::mattr()`):
 | `riscvc as` | `llvm-mc -filetype=obj` / `clang -c x.s` |
 | `riscvc ld` | `ld.lld` (default options, incl. `-z relro`, `-O1` merge, relaxation) |
 | `riscvc objdump` | `llvm-objdump -d` |
-| MLIR input | `mlir-opt --mlir-print-op-generic` output of the LLVM 22 `llvm` dialect (op definitions from [mlirformat](https://crates.io/crates/mlirformat), generated from that release's `LLVMOps.td` / `LLVMIntrinsicOps.td`) |
+| MLIR input | `mlir-opt --mlir-print-op-generic` output of the LLVM 22 `llvm` dialect (op definitions from [mlirformat](https://crates.io/crates/mlirformat), generated from MLIR 23.1.5's `LLVMOps.td` / `LLVMIntrinsicOps.td`, which read the LLVM 22 output too) |
 
 Behaviour of other LLVM versions (older relaxation rules, different section defaults, changed dialect ops) is not
 tracked. The comparison corpus is the compiler-rt builtins and the MC / lld RISC-V tests of the same release.
@@ -93,7 +93,7 @@ module with `--mlir-print-op-generic` is the simplest rule to follow.
 ### Higher-level dialects: mlirpass
 
 A module with ops outside `llvm` / `builtin` / a registered plugin dialect is first lowered to the `llvm` dialect by
-[mlirpass](https://github.com/Jabberwocky238/mlirpass) (pure Rust, checked against `mlir-opt` 22.1.8), in the same
+[mlirpass](https://github.com/Jabberwocky238/mlirpass) (pure Rust, checked against `mlir-opt` 23.1.5), in the same
 process, with the pipeline `riscvc::plugin::LOWERING`:
 
 ```text
@@ -549,7 +549,7 @@ builtins are separate modules, which exercises the cross-module reload). On docc
 
 ## Building and testing
 
-mlirformat 0.6.0, mlirpass 0.7 and moremath 0.2.1 must resolve to one copy each (modules pass between mlirformat and
+mlirformat 0.8, mlirpass 0.10 and moremath 0.2.1 must resolve to one copy each (modules pass between mlirformat and
 mlirpass in memory; one moremath executor is handed to both). All three come from crates.io; no sibling
 checkouts are needed.
 
