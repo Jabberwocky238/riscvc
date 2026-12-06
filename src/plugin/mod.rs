@@ -2,22 +2,27 @@
 //!
 //! ```text
 //! Registry::default()                 内置：llvm 方言、dce（见 passes.rs）
-//!   .dialect(&MyDialect)              方言：注册语法（mlirformat）+ 把本方言的 op 下降成内部 IR
+//!   .dialect(&MyDialect)              方言：注册语法（mlirformat 的 op 结构体）+ 把本方言的 op 下降成内部 IR
 //!   .pass(&MyPass)                    pass：在内部 IR 上做变换
 //! reg.parse(text)?                    MLIR 文本 ⇒ ir::Module（函数体里的 op 按命名空间交给方言）；
 //!                                     有 llvm / builtin / 插件方言以外的 op ⇒ 先经 mlirpass 按 [`LOWERING`] 下降
-//! reg.import(&mut body)?              mlirpass 的 IR ⇒ ir::Module（⛔ 经文本）：上游自己的 pass 跑完，接着在同一个 body 上下降
+//! reg.import(cx, &mut ssa)?           mlirformat 的 SsaCfg ⇒ ir::Module（⛔ 经文本）：上游自己的 pass 跑完，接着在同一份 IR 上下降
 //!   .lowering("builtin.module(…)")    换掉那条下降流水线（mlir-opt 的 `--pass-pipeline` 写法）
 //! reg.run(&mut module, &["dce", …])?   按名字跑一串 pass
 //! ```
 //!
 //! 下降：[`Dialect::lower`] 拿到 [`Lowering`]，读操作数 / 结果 / 属性，`emit` 出内部指令（可以多条、可以开临时值）。
 
+mod pipeline;
+mod syntax;
+
 pub use crate::ir::Lowering;
+pub use syntax::Syntax;
 use crate::ir::{Error, Module};
-use mlirformat::MlirOpt;
-use mlirpass::PassManager;
-use moremath::{Executor, ThreadSingle};
+use mlircontext::{Context, OpId, OperationState, Str};
+use mlirformat::{At, Dialects, Exec, SsaCfg, dialect};
+use mlirpass::PassCx;
+use moremath::ThreadSingle;
 pub use crate::opt::{DCE, Dce, GVN, Gvn, LICM, Licm, MEM2REG, Mem2Reg, Pass, SCCP, SIMPLIFY, Sccp, Simplify};
 
 /// ⭐ 方言插件。
@@ -25,16 +30,17 @@ pub trait Dialect {
     /// 命名空间：`llvm.add` 的 `llvm`。
     fn namespace(&self) -> &str;
 
-    /// 向 mlirformat 注册本方言的自定义形式、类型与属性的参数钩子。缺省不注册（只认通用形式）。
-    fn register(&self, opt: &mut MlirOpt) {
-        let _ = opt;
+    /// 向 mlirformat 注册本方言的 op 结构体（`dialects.add(..)`）。缺省不注册：本方言的 op 读不进文本
+    /// （mlirformat 不收未注册的 op），只能经 [`Registry::import`] 从建好的 SsaCfg 进来。
+    fn register(&self, dialects: &mut Dialects) {
+        let _ = dialects;
     }
 
     /// 函数体里的一条本方言 op ⇒ 内部指令。
     fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error>;
 }
 
-/// 内置的 `llvm` 方言：语法由 mlirformat（`MlirOpt::upstream`）注册，下降走 `ir::convert`。
+/// 内置的 `llvm` 方言：语法由 mlirformat（`dialect!(Llvm)`）注册，下降走 `ir::convert`。
 pub struct Llvm;
 
 impl Dialect for Llvm {
@@ -50,13 +56,18 @@ impl Dialect for Llvm {
 /// ⭐ 内置扩展的官方插件方言：命名空间 = 扩展名（`xtheadsync`、`xtheadcmo`、`m` …），op = `<扩展名>.<助记符>`
 /// （`xtheadsync.th.sync.i`、`xtheadcmo.th.dcache.ipa %line`；参数全是整数寄存器的伪指令也收，如 `zicsr.rdcycle`），⛔ 表里没有的助记符；下降成 [`Op::Custom`](crate::ir::Op::Custom)，
 /// 选指令走同一个模块（[`crate::ext::Module::select`]）。用法：`reg.dialect(&builtin::XTHEADSYNC)`，并把模块挂进目标。
-impl<T: crate::ext::Semantics> Dialect for crate::ext::Std<T> {
+/// 语法经表的 [`Syntax`] 注册（内置的表见 `syntax/`）。
+impl<T: crate::ext::Semantics + Syntax> Dialect for crate::ext::Std<T> {
     fn namespace(&self) -> &str {
         crate::ext::Module::name(self)
     }
 
+    fn register(&self, dialects: &mut Dialects) {
+        T::register(dialects);
+    }
+
     fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error> {
-        let name = &*cx.op().name;
+        let name = cx.name();
         let known = name.strip_prefix(self.namespace()).and_then(|m| m.strip_prefix('.')).is_some_and(|m| m.parse::<T>().is_ok() || crate::ext::Std::<T>::knows_register_pseudo(m));
         if !known {
             return Err(Error::Op { op: String::from(name), why: format!("`{}` 扩展里没有这条指令", self.namespace()) });
@@ -65,10 +76,11 @@ impl<T: crate::ext::Semantics> Dialect for crate::ext::Std<T> {
     }
 }
 
-/// ⭐ 缺省的下降流水线（mlirpass，与 mlir-opt 22.1.8 同名同义）：高层方言 ⇒ llvm 方言，index 按 RV32 取 32 位。
+/// ⭐ 缺省的下降流水线（mlirpass，与 mlir-opt 同名同义）：高层方言 ⇒ llvm 方言，index 按 RV32 取 32 位。
 /// 只在模块里有 llvm / builtin / 插件方言以外的 op 时才跑，纯 llvm 方言的输入原样走。
-pub const LOWERING: &str = "builtin.module(lower-affine, convert-scf-to-cf, convert-math-to-llvm, convert-math-to-libm, \
-    expand-strided-metadata, finalize-memref-to-llvm{index-bitwidth=32}, convert-arith-to-llvm{index-bitwidth=32}, \
+/// expand-strided-metadata 放最前：它把 subview 一类的偏移 / 步长算成 `affine.apply`，要由后面的 lower-affine 下降。
+pub const LOWERING: &str = "builtin.module(expand-strided-metadata, lower-affine, convert-scf-to-cf, convert-math-to-llvm, convert-math-to-libm, \
+    finalize-memref-to-llvm{index-bitwidth=32}, convert-arith-to-llvm{index-bitwidth=32}, \
     convert-index-to-llvm{index-bitwidth=32}, convert-cf-to-llvm{index-bitwidth=32}, convert-func-to-llvm{index-bitwidth=32}, \
     convert-ub-to-llvm{index-bitwidth=32}, reconcile-unrealized-casts)";
 
@@ -148,14 +160,30 @@ impl<'p> Registry<'p> {
         self.passes.iter().copied()
     }
 
-    /// mlirformat 的解析器：上游方言 + 各插件注册的语法。
+    /// mlirformat 的方言表：上游方言 + 各插件注册的语法。
     #[must_use]
-    pub fn opt(&self) -> MlirOpt {
-        let mut opt = MlirOpt::upstream();
-        for d in &self.dialects {
-            d.register(&mut opt);
+    pub fn syntax(&self) -> Dialects {
+        let mut d = Dialects::new();
+        d.add(dialect!(Affine));
+        d.add(dialect!(Arith));
+        d.add(dialect!(Bufferization));
+        d.add(dialect!(Builtin));
+        d.add(dialect!(Cf));
+        d.add(dialect!(Complex));
+        d.add(dialect!(Func));
+        d.add(dialect!(Index));
+        d.add(dialect!(Linalg));
+        d.add(dialect!(Llvm));
+        d.add(dialect!(Math));
+        d.add(dialect!(Memref));
+        d.add(dialect!(Scf));
+        d.add(dialect!(Tensor));
+        d.add(dialect!(Ub));
+        d.add(dialect!(Vector));
+        for p in &self.dialects {
+            p.register(&mut d);
         }
-        opt
+        d
     }
 
     /// 这个名字的 op 要不要先经 mlirpass 下降：`llvm` / `builtin` / 注册的插件方言之外的。
@@ -166,26 +194,41 @@ impl<'p> Registry<'p> {
 
     /// 要不要先经 mlirpass 下降：有 `llvm` / `builtin` / 注册的插件方言之外的 op。
     #[must_use]
-    pub fn needs_lowering(&self, op: &mlirformat::Operation<'_>) -> bool {
-        self.foreign(&op.name) || op.regions.iter().flat_map(|r| &r.blocks).flat_map(|b| &b.ops).any(|o| self.needs_lowering(o))
+    pub fn needs_lowering(&self, ssa: &SsaCfg<'_>) -> bool {
+        ssa.all_ops().any(|o| self.foreign(ssa.name(o)))
     }
 
-    /// ⭐ `m` 交给 mlirpass：要下降就先跑 [`Registry::lowering`]，再跑 [`Registry::optimizing`]（有的话）；
-    /// 导入与嵌套在 `llvm.func(…)` 里的 pass 按函数在 `x` 上并行。
-    pub fn mlirpass<'a, X: Executor + Sync>(&self, ctx: mlirpass::Ctx<'a>, m: mlirformat::Module<'a>, lower: bool, x: &X) -> Result<mlirformat::Module<'a>, Error> {
-        let mut body = mlirpass::Body::import_in(ctx, m, x).map_err(Error::from)?;
-        self.passes_on(&mut body, lower, x)?;
-        Ok(mlirformat::Module::from(&body))
-    }
-
-    /// 在 `body` 上原地跑 [`Registry::lowering`]（`lower` 时）与 [`Registry::optimizing`]（有的话），任务交给 `x`。
-    fn passes_on<X: Executor + Sync>(&self, body: &mut mlirpass::Body<'_>, lower: bool, x: &X) -> Result<(), Error> {
-        let passes = mlirpass::Passes::upstream();
-        let root = body.root;
-        for p in lower.then_some(self.lowering).into_iter().chain(self.optimizing) {
-            PassManager::parse(&passes, p).and_then(|pm| pm.run_on(body, root, x)).map_err(Error::from)?;
+    /// 在 `ssa` 上原地跑 [`Registry::lowering`]（`lower` 时）与 [`Registry::optimizing`]（有的话），任务交给 `x`。
+    /// 顶层没有 `builtin.module` 时先包一个（下降要往模块里补声明、全局）。
+    fn passes_on(&self, cx: PassCx<'_>, ssa: &mut SsaCfg<'_>, lower: bool, x: &dyn Exec) -> Result<(), Error> {
+        let pipelines: Vec<&str> = lower.then_some(self.lowering).into_iter().chain(self.optimizing).collect();
+        if pipelines.is_empty() {
+            return Ok(());
+        }
+        Self::wrap_module(cx, ssa);
+        for p in pipelines {
+            let pm = pipeline::parse(p).map_err(Error::Parse)?;
+            pm.run(cx, ssa, x).map_err(|e| Error::Parse(format!("mlirpass：{e}")))?;
         }
         Ok(())
+    }
+
+    /// 顶层的 op 不在 `builtin.module` 里 ⇒ 挪进一个新建的 `builtin.module`。
+    fn wrap_module(cx: PassCx<'_>, ssa: &mut SsaCfg<'_>) {
+        let top = ssa.top();
+        let ops: Vec<OpId> = ssa.block_ops(top).collect();
+        if ops.iter().any(|&o| ssa.name(o) == "builtin.module") {
+            return;
+        }
+        let mut state = OperationState::default().region();
+        state.kind = cx.dialects().kind_of("builtin.module");
+        let m = ssa.create(Str::from("builtin.module"), state);
+        let r = ssa.region(m, 0);
+        let body = ssa.add_block(r);
+        for o in ops {
+            ssa.move_op(o, At::End(body));
+        }
+        ssa.insert(m, At::End(top));
     }
 
     /// ⭐ MLIR 文本 ⇒ 内部 IR，单线程（[`ThreadSingle`]）；要并行用 [`Registry::parse_in`]。
@@ -193,23 +236,27 @@ impl<'p> Registry<'p> {
         self.parse_in(text, &ThreadSingle)
     }
 
-    /// ⭐ MLIR 文本 ⇒ 内部 IR：解析、导入 mlirpass、pass 都在 moremath 执行器 `x`（通常是一个 `ThreadMulti`）上并行，结果与单线程的相同。
-    pub fn parse_in<X: Executor + Sync>(&self, text: &str, x: &X) -> Result<Module, Error> {
-        Module::parse_with(text, self, x)
+    /// ⭐ MLIR 文本 ⇒ 内部 IR：解析、pass 都在执行器 `x`（通常是一个 `ThreadMulti`）上并行，结果与单线程的相同。
+    pub fn parse_in(&self, text: &str, x: &dyn Exec) -> Result<Module, Error> {
+        let dialects = self.syntax();
+        let mut ctx = Context::new();
+        dialects.declare_traits(&mut ctx);
+        let mut ssa = dialects.parse(&ctx, text, x).map_err(|e| Error::Parse(e.to_string()))?;
+        self.import_in(PassCx::new(&ctx, &dialects), &mut ssa, x)
     }
 
-    /// ⭐ mlirpass 的 IR ⇒ 内部 IR，⛔ 经文本：上游在 `body` 上跑完自己的 pass，这里接着原地跑
+    /// ⭐ mlirformat 的 IR ⇒ 内部 IR，⛔ 经文本：上游在 `ssa` 上跑完自己的 pass，这里接着原地跑
     /// [`Registry::lowering`]（有 `llvm` / `builtin` / 插件方言之外的 op 时）与 [`Registry::optimizing`]，再转内部 IR。
-    /// 插件方言的 op 不用在 `body.ctx` 里注册语法：这里不解析文本。
-    pub fn import(&self, body: &mut mlirpass::Body<'_>) -> Result<Module, Error> {
-        self.import_in(body, &ThreadSingle)
+    /// `cx` 的方言表要含下降用到的方言（[`Registry::syntax`] 就是）。
+    pub fn import(&self, cx: PassCx<'_>, ssa: &mut SsaCfg<'_>) -> Result<Module, Error> {
+        self.import_in(cx, ssa, &ThreadSingle)
     }
 
     /// [`Registry::import`]，pass 在 `x` 上并行。
-    pub fn import_in<X: Executor + Sync>(&self, body: &mut mlirpass::Body<'_>, x: &X) -> Result<Module, Error> {
-        let lower = body.ops_in(body.root).into_iter().any(|o| self.foreign(&body[o].name));
-        self.passes_on(body, lower, x)?;
-        Module::convert(&mlirformat::Module::from(&*body), self)
+    pub fn import_in(&self, cx: PassCx<'_>, ssa: &mut SsaCfg<'_>, x: &dyn Exec) -> Result<Module, Error> {
+        let lower = self.needs_lowering(ssa);
+        self.passes_on(cx, ssa, lower, x)?;
+        Module::convert(ssa, self)
     }
 
     /// ⭐ 按名字依次跑 pass（同 `mlir-opt --pass-pipeline`）。

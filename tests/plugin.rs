@@ -4,6 +4,60 @@ use riscvc::ir::{BinOp, Error, Op};
 use riscvc::plugin::{Dialect, Lowering, Registry};
 use riscvc::sim::{Cpu, Stop};
 
+/// `demo` 方言的语法：mlirformat 只收注册了的 op，每个 op 一个结构体（只有通用形式）。
+mod syntax {
+    use mlircontext::{Type, ValueId};
+    use mlirformat::mlir;
+
+    #[mlir::dialect("demo")]
+    pub struct DemoDialect;
+
+    impl DemoDialect {
+        pub fn all() -> Self {
+            use mlirformat::Dialect as _;
+            let mut d = Self::default();
+            d.register_op::<MacOp>();
+            d.register_op::<DivRemOp>();
+            d.register_op::<TwiceOp>();
+            d.register_op::<PinOp>();
+            d
+        }
+    }
+
+    /// `demo.mac a, b, c` = a × b + c
+    #[mlir::op("demo.mac", generic_only)]
+    pub struct MacOp {
+        pub a: ValueId,
+        pub b: ValueId,
+        pub c: ValueId,
+        pub r: Type<'static>,
+    }
+
+    /// `demo.divrem a, b` = 商、余数
+    #[mlir::op("demo.divrem", generic_only)]
+    pub struct DivRemOp {
+        pub a: ValueId,
+        pub b: ValueId,
+        pub q: Type<'static>,
+        pub r: Type<'static>,
+    }
+
+    /// `demo.twice a, b`（选指令交给模块）
+    #[mlir::op("demo.twice", generic_only)]
+    pub struct TwiceOp {
+        pub a: ValueId,
+        pub b: ValueId,
+        pub r: Type<'static>,
+    }
+
+    /// `demo.pin a`（模块钉死寄存器）
+    #[mlir::op("demo.pin", generic_only)]
+    pub struct PinOp {
+        pub a: ValueId,
+        pub r: Type<'static>,
+    }
+}
+
 struct Demo;
 
 impl Dialect for Demo {
@@ -11,8 +65,12 @@ impl Dialect for Demo {
         "demo"
     }
 
+    fn register(&self, d: &mut mlirformat::Dialects) {
+        d.add(syntax::DemoDialect::all());
+    }
+
     fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error> {
-        match &*cx.op().name {
+        match cx.name() {
             "demo.mac" => {
                 let [a, b, c] = cx.operands()?[..] else { return Err(Error::Parse(String::from("demo.mac 要三个操作数"))) };
                 let [r] = cx.results()?[..] else { return Err(Error::Parse(String::from("demo.mac 要一个结果"))) };
@@ -198,6 +256,10 @@ impl Dialect for Twd {
         "demo"
     }
 
+    fn register(&self, d: &mut mlirformat::Dialects) {
+        d.add(syntax::DemoDialect::all());
+    }
+
     fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error> {
         let [a, b] = cx.operands()?[..] else { return Err(Error::Parse(String::from("demo.twice 要两个操作数"))) };
         let [r] = cx.results()?[..] else { return Err(Error::Parse(String::from("demo.twice 要一个结果"))) };
@@ -318,6 +380,9 @@ fn a_module_can_pin_its_own_registers() {
         fn namespace(&self) -> &str {
             "demo"
         }
+        fn register(&self, d: &mut mlirformat::Dialects) {
+            d.add(syntax::DemoDialect::all());
+        }
         fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error> {
             let [a] = cx.operands()?[..] else { return Err(Error::Parse(String::from("要一个操作数"))) };
             let [r] = cx.results()?[..] else { return Err(Error::Parse(String::from("要一个结果"))) };
@@ -398,10 +463,10 @@ fn the_host_can_reserve_registers() {
     eprintln!("不独占时用到 {hit:?}，独占后都不见了");
 }
 
-/// `Registry::import`：mlirpass 的 IR 直接进来（⛔ 经文本），与同一份文本经 `parse` 编出的汇编逐字相同；
-/// 高层方言（`func` / `arith`）在 body 上原地下降。
+/// `Registry::import`：mlirformat 的 SsaCfg 直接进来（⛔ 经文本），与同一份文本经 `parse` 编出的汇编逐字相同；
+/// 高层方言（`func` / `arith`）在同一份 IR 上原地下降。
 #[test]
-fn import_from_mlirpass_body_matches_parse() {
+fn import_from_ssacfg_matches_parse() {
     let src = r#"
 "func.func"() <{function_type = (i32, i32, i32) -> i32, sym_name = "mac"}> ({
 ^bb0(%a: i32, %b: i32, %c: i32):
@@ -413,10 +478,11 @@ fn import_from_mlirpass_body_matches_parse() {
     let mut reg = Registry::default();
     reg.dialect(&Demo);
     let parsed = reg.parse(src).unwrap();
-    let opt = reg.opt();
-    let interfaces = mlirpass::Interfaces::upstream();
-    let mut body = mlirpass::Body::parse(mlirpass::Ctx::new(&opt, &interfaces), src).unwrap();
-    let imported = reg.import(&mut body).unwrap();
+    let dialects = reg.syntax();
+    let mut ctx = mlircontext::Context::new();
+    dialects.declare_traits(&mut ctx);
+    let mut ssa = dialects.parse(&ctx, src, &moremath::ThreadSingle).unwrap();
+    let imported = reg.import(mlirpass::PassCx::new(&ctx, &dialects), &mut ssa).unwrap();
     assert_eq!(imported.compile().unwrap(), parsed.compile().unwrap());
     assert_eq!(run(&imported, &[2, 3, 4]), (2 + 3) * 3 + 4);
 }

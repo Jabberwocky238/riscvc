@@ -85,24 +85,27 @@ tracked. The comparison corpus is the compiler-rt builtins and the MC / lld RISC
 | Linker | linker-script subset (`ENTRY`, `SECTIONS`, `.`, `ALIGN`, `/DISCARD/`, assignments), static executables, RISC-V relocations, linker relaxation, `SHF_MERGE` deduplication | shared objects, dynamic linking, TLS relaxation |
 | Output | ELF32 little-endian object files and executables | other formats |
 
-About the generic form: 19 LLVM-dialect ops (`llvm.func`, `llvm.call`, `llvm.icmp`, `llvm.getelementptr`,
-`llvm.mlir.global`, …) have hand-written custom assembly formats that [mlirformat](https://crates.io/crates/mlirformat)
-does not parse, so they must be in generic form. The other 61 ops are accepted in either form. Printing the whole
+About the generic form: many LLVM-dialect ops (`llvm.func`, `llvm.call`, `llvm.icmp`, `llvm.getelementptr`, …) have
+hand-written custom assembly formats that [mlirformat](https://crates.io/crates/mlirformat) does not parse yet, so
+they must be in generic form. Printing the whole
 module with `--mlir-print-op-generic` is the simplest rule to follow.
 
 ### Higher-level dialects: mlirpass
 
 A module with ops outside `llvm` / `builtin` / a registered plugin dialect is first lowered to the `llvm` dialect by
-[mlirpass](https://github.com/Jabberwocky238/mlirpass) (pure Rust, checked against `mlir-opt` 23.1.5), in the same
+[mlirpass](https://crates.io/crates/mlirpass) (pure Rust, part of mliruno, checked against `mlir-opt` 23.1.5), in the same
 process, with the pipeline `riscvc::plugin::LOWERING`:
 
 ```text
-lower-affine, convert-scf-to-cf, convert-math-to-llvm, convert-math-to-libm, expand-strided-metadata,
+expand-strided-metadata, lower-affine, convert-scf-to-cf, convert-math-to-llvm, convert-math-to-libm,
 finalize-memref-to-llvm, convert-{arith,index,cf,func,ub}-to-llvm (all index-bitwidth=32), reconcile-unrealized-casts
 ```
 
+`expand-strided-metadata` runs first: it computes `subview` offsets / strides as `affine.apply`, which `lower-affine`
+then lowers. A module without a top-level `builtin.module` is wrapped in one before lowering.
+
 `index` is 32 bits (RV32). `riscvc llc --lowering '<pipeline>'` / `Registry::lowering` replace the pipeline
-(`mlir-opt --pass-pipeline` syntax, any mlirpass pass). A module that is already all `llvm` dialect does not go
+(`mlir-opt --pass-pipeline` syntax; the passes above plus `canonicalize`, `cse`, `dce`). A module that is already all `llvm` dialect does not go
 through mlirpass. `memref.alloc` lowers to `malloc` / `free` calls and `math` ops without an LLVM intrinsic to libm
 calls: link those yourself. Example: [`tests/mlirpass.rs`](tests/mlirpass.rs).
 
@@ -385,21 +388,25 @@ impl Dialect for Demo {
 let mut reg = Registry::default();      // built-in: llvm dialect, dce pass
 reg.dialect(&Demo);                     // .pass(&MyPass) for passes
 let mut m = reg.parse(text)?;           // ops inside function bodies go to the dialect owning their namespace
-// reg.parse_in(text, &pool)            // parsing, mlirpass import and passes on a moremath executor (ThreadMulti)
+// reg.parse_in(text, &pool)            // parsing and mlirpass passes on a moremath executor (ThreadMulti)
 reg.run(&mut m, &["dce"])?;             // passes are selected by name
 let asm = m.compile()?;
 
-// From mlirpass IR, no text in between: after your own PassManager pipeline on `body`,
-// `import` lowers higher-level dialects on the same body (LOWERING) and converts it.
-let m = reg.import(&mut body)?;         // body: mlirpass::Body; import_in(&mut body, &pool) runs the passes on a pool
+// From an mlirformat SsaCfg, no text in between: after your own PassManager pipeline on `ssa`,
+// `import` lowers higher-level dialects on the same IR (LOWERING) and converts it.
+// `reg.syntax()` gives the mlirformat `Dialects` (upstream + plugin dialects) to parse `ssa` and build `cx` with.
+let m = reg.import(mlirpass::PassCx::new(&ctx, &dialects), &mut ssa)?;   // import_in(cx, &mut ssa, &pool) runs the passes on a pool
 ```
 
-- `Dialect::register` may register custom assembly formats with mlirformat (by default only the generic form is
-  parsed); `Dialect::lower` emits internal-IR instructions (any number, temporaries allowed).
+- `Dialect::register` adds the dialect's op structs (`#[mlirformat::mlir::op]`) to the mlirformat `Dialects`:
+  mlirformat parses only registered ops; `Dialect::lower` emits internal-IR instructions (any number, temporaries
+  allowed). [`tests/plugin.rs`](tests/plugin.rs) defines its `demo` ops that way.
 - Every built-in extension is also an official dialect plugin: `reg.dialect(&builtin::XTHEADSYNC)` accepts
   `xtheadsync.th.sync.i`, `xtheadcmo.th.dcache.ipa %line`, … (`<extension>.<mnemonic>`, operands and result in integer
   registers), rejects mnemonics the table does not have, and selects them through the same module (attach it to the
-  target too). For your own extension, `Lowering::custom` lowers an op as it is (name, operands, integer attributes).
+  target too). Their syntax is registered through the table's `plugin::Syntax` impl (one op per mnemonic, in
+  `src/plugin/syntax/`); a table of your own wrapped in `ext::Std<T>` needs an `impl Syntax` as well (empty if it is
+  never read from text). For your own extension, `Lowering::custom` lowers an op as it is (name, operands, integer attributes).
 - A dialect only handles ops inside function bodies; top-level ops (functions, globals) stay in the `llvm` dialect.
 - `Pass::run(&self, &mut Module)` transforms the internal IR; `Pass::summary` is shown by `--list-plugins`.
 - Full working example (compile, link and execute): [`tests/plugin.rs`](tests/plugin.rs).
@@ -549,9 +556,9 @@ builtins are separate modules, which exercises the cross-module reload). On docc
 
 ## Building and testing
 
-mlirformat 0.8, mlirpass 0.10 and moremath 0.2.1 must resolve to one copy each (modules pass between mlirformat and
-mlirpass in memory; one moremath executor is handed to both). All three come from crates.io; no sibling
-checkouts are needed.
+mlircontext 0.2, mlirformat 0.14, mlirpass 0.17 and moremath 0.2.3 (all from mliruno) must resolve to one copy each
+(the IR passes between mlirformat and mlirpass in memory; one moremath executor is handed to both). All of them
+come from crates.io; no sibling checkouts are needed.
 
 ```bash
 cargo build --release

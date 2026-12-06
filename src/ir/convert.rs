@@ -1,14 +1,16 @@
-//! mlirformat 解析出的模块（有高层方言的先经 mlirpass 下降成 llvm 方言，见 [`Registry::mlirpass`]）⇒ 内部 IR。函数体里的 op 按命名空间交给注册的方言插件（[`crate::plugin`]）下降，
+//! mlirformat 读入的 IR（SsaCfg；有高层方言的先经 mlirpass 下降成 llvm 方言，见 [`Registry::import`]）⇒ 内部 IR。函数体里的 op 按命名空间交给注册的方言插件（[`crate::plugin`]）下降，
 //! `llvm` 方言是内置的那个（[`Module::op`]）。
 //!
-//! 带操作数分段的 op（`cond_br` / `switch` / `call` / `func` / `mlir.global` …）走 mlirformat `llvm` 方言的类型化结构体；
+//! 带操作数分段的 op（`cond_br` / `switch` / `call` / `getelementptr` …）走 mlirformat `llvm` 方言的类型化结构体；
 //! 二元运算、转换、intrinsic 这类只有操作数与一两个属性的，按名字查表读通用 `Operation`。
+use super::llvm_type::LlvmType;
 use super::{
     Alias, ArgAttrs, BinOp, Block, BlockId, Callee, CastOp, Const, Error, FPred, Function, Global, IPred, Index, Inst, Intr, Kind, Linkage, Module, Op, Param, RmwOp, Target, Ty, Types, ValId,
 };
 use crate::plugin::Registry;
-use mlirformat::llvm_types::LlvmType;
-use mlirformat::{Attribute, FloatKind, Item, NamedAttr, Operation, Region, ShapedKind, Type, Value, llvm};
+use mlircontext::{Attribute, Dim, FloatKind, NamedAttr, OpId, Operation, RegionId, ShapedKind, Type, ValueId};
+use mlirformat::SsaCfg;
+use mlirformat::dialects::llvm;
 use std::collections::HashMap;
 
 impl TryFrom<&str> for Module {
@@ -21,34 +23,21 @@ impl TryFrom<&str> for Module {
 }
 
 impl Module {
-    /// MLIR 文本 ⇒ 内部 IR，op 交给 `reg` 里注册的方言，解析与 pass 在 `x` 上并行。
-    pub(crate) fn parse_with<X: moremath::Executor + Sync>(text: &str, reg: &Registry<'_>, x: &X) -> Result<Self, Error> {
-        let opt = reg.opt();
-        let interfaces = mlirpass::Interfaces::upstream();
-        let mut parsed = opt.parse_in(text, x).map_err(|e| Error::Parse(e.to_string()))?;
-        let lower = parsed.items.iter().any(|i| matches!(i, Item::Op(op) if reg.needs_lowering(op)));
-        if lower || reg.optimizes() {
-            parsed = reg.mlirpass(mlirpass::Ctx::new(&opt, &interfaces), parsed, lower, x)?;
-        }
-        Self::convert(&parsed, reg)
-    }
-
-    /// 已经下降好的 mlirformat 模块（只剩 `llvm` / `builtin` / 插件方言）⇒ 内部 IR。
-    pub(crate) fn convert(parsed: &mlirformat::Module<'_>, reg: &Registry<'_>) -> Result<Self, Error> {
+    /// 已经下降好的 IR（只剩 `llvm` / `builtin` / 插件方言）⇒ 内部 IR。
+    pub(crate) fn convert(ssa: &SsaCfg<'_>, reg: &Registry<'_>) -> Result<Self, Error> {
         let mut m = Self::default();
-        for item in &parsed.items {
-            let Item::Op(op) = item else { continue };
+        for op in ssa.block_ops(ssa.top()) {
             // 顶层可以直接是 op，也可以包在 builtin.module 里
-            if op.name == "builtin.module" {
-                for r in &op.regions {
-                    for b in &r.blocks {
-                        for o in &b.ops {
-                            m.top(o, reg)?;
+            if ssa.name(op) == "builtin.module" {
+                for &r in ssa.regions(op) {
+                    for &b in ssa.blocks(r) {
+                        for o in ssa.block_ops(b) {
+                            m.top(ssa, o, reg)?;
                         }
                     }
                 }
             } else {
-                m.top(op, reg)?;
+                m.top(ssa, op, reg)?;
             }
         }
         Ok(m)
@@ -59,35 +48,44 @@ impl Module {
 pub struct Lowering<'x, 'a> {
     module: &'x mut Module,
     body: &'x mut Body,
+    ssa: &'x SsaCfg<'a>,
+    id: OpId,
     op: &'x Operation<'a>,
     insts: &'x mut Vec<Inst>,
 }
 
-impl<'a> Lowering<'_, 'a> {
+impl<'x, 'a> Lowering<'x, 'a> {
     /// 正在下降的 op。
     #[must_use]
-    pub const fn op(&self) -> &Operation<'a> {
+    pub const fn op(&self) -> &'x Operation<'a> {
         self.op
+    }
+
+    /// 正在下降的 op 的完整名字（`xtheadsync.th.sync.i`）。
+    #[must_use]
+    pub fn name(&self) -> &'x str {
+        self.op.name()
+    }
+
+    /// op 所在的 IR 与它的编号：要按 op 结构体读（`ssa.get::<MyOp>(id)`）时用。
+    #[must_use]
+    pub const fn ssa(&self) -> (&'x SsaCfg<'a>, OpId) {
+        (self.ssa, self.id)
     }
 
     /// 操作数的值。
     pub fn operands(&self) -> Result<Vec<ValId>, Error> {
-        self.body.all(&self.op.operands)
+        self.body.all(self.op.operands())
     }
 
     /// 结果的值（已编好号，类型来自 op 的结果类型）。
     pub fn results(&self) -> Result<Vec<ValId>, Error> {
-        let mut out = Vec::with_capacity(self.op.ty.results.len());
-        for r in &self.op.results {
-            let &(first, n) = self.body.names.get(&*r.name).ok_or_else(|| Error::Parse(format!("没定义的结果 %{}", r.name)))?;
-            out.extend((first.0..first.0 + n).map(ValId));
-        }
-        Ok(out)
+        self.body.all(self.op.results())
     }
 
     /// 属性（properties 或属性字典）。
     #[must_use]
-    pub fn attr(&self, name: &str) -> Option<&Attribute<'a>> {
+    pub fn attr(&self, name: &str) -> Option<&'x Attribute<'a>> {
         prop(self.op, name)
     }
 
@@ -123,15 +121,15 @@ impl<'a> Lowering<'_, 'a> {
     /// 选指令交给认这个名字的扩展模块（[`crate::ext::Module::select`]）。扩展指令的插件方言多半就这一句。
     pub fn custom(&mut self) -> Result<(), Error> {
         let int = |n: &NamedAttr<'_>| Some((String::from(&*n.name), i64::try_from(n.value.as_ref()?.int().ok()?).ok()?));
-        let props = self.op.properties.iter().flat_map(|p| if let Attribute::Dict(v) = p { v.as_slice() } else { &[] });
-        let attrs = props.chain(&self.op.attributes).filter_map(int).collect();
+        let props = self.op.props().into_iter().flat_map(|p| if let Attribute::Dict(v) = p { v.as_slice() } else { &[] });
+        let attrs = props.chain(self.op.attrs()).filter_map(int).collect();
         let args = self.operands()?;
         let result = match self.results()?[..] {
             [] => None,
             [r] => Some(r),
-            _ => return Err(Error::Op { op: self.op.name.to_string(), why: String::from("扩展指令至多一个结果") }),
+            _ => return Err(Error::Op { op: self.name().to_string(), why: String::from("扩展指令至多一个结果") }),
         };
-        self.emit(result, Op::Custom { name: self.op.name.to_string(), args, attrs });
+        self.emit(result, Op::Custom { name: self.name().to_string(), args, attrs });
         Ok(())
     }
 
@@ -151,7 +149,7 @@ impl<'a> Lowering<'_, 'a> {
         // 优化器「这些值被用了、内存可能变了」，不出指令 ⇒ riscvc 没有跨它重排访存的优化，什么都不用出。
         // ⚠ 有结果（`=r` 输出）或模板非空的照样拒收：那要真把汇编交给汇编器、按约束分寄存器。
         // （结果类型是 `!llvm.void` 的也算没有结果：MLIR 照样给它编了一个名字）
-        if &*self.op.name == "llvm.inline_asm" && result.is_none_or(|r| self.type_of(r) == Types::VOID) && self.attr("asm_string").and_then(Attr::lit).is_some_and(|t| t.trim().is_empty()) {
+        if self.name() == "llvm.inline_asm" && result.is_none_or(|r| self.type_of(r) == Types::VOID) && self.attr("asm_string").and_then(Attr::lit).is_some_and(|t| t.trim().is_empty()) {
             return Ok(());
         }
         if let Some(i) = self.mem_intr()? {
@@ -164,7 +162,7 @@ impl<'a> Lowering<'_, 'a> {
             self.emit(None, Op::Intr(i, args));
             return Ok(());
         }
-        let o = self.module.op(self.op, self.body, result)?;
+        let o = self.module.op(self.ssa, self.id, self.body, result)?;
         self.emit(result, o);
         Ok(())
     }
@@ -257,10 +255,10 @@ impl<'a> Lowering<'_, 'a> {
 /// intrinsic 的基名：`llvm.intr.scmp` ⇒ `scmp`；`llvm.call_intrinsic` 的 `intrin = "llvm.fptosi.sat.i32.f32"`
 /// ⇒ `fptosi.sat`（去掉类型后缀）。别的 op ⇒ `None`。
 fn intrinsic_base<'o>(op: &'o Operation<'_>) -> Option<&'o str> {
-    if let Some(n) = op.name.strip_prefix("llvm.intr.") {
+    if let Some(n) = op.name().strip_prefix("llvm.intr.") {
         return Some(n);
     }
-    if op.name != "llvm.call_intrinsic" {
+    if **op.name() != *"llvm.call_intrinsic" {
         return None;
     }
     let mut n = prop(op, "intrin")?.lit()?.strip_prefix("llvm.")?;
@@ -325,19 +323,13 @@ impl Attr for Attribute<'_> {
 
 /// op 的属性（先找 `<{…}>` 里的 properties，再找 `{…}`）。
 fn prop<'x, 'a>(op: &'x Operation<'a>, name: &str) -> Option<&'x Attribute<'a>> {
-    let dict = |a: &'x Attribute<'a>| -> Option<&'x Attribute<'a>> {
-        match a {
-            Attribute::Dict(v) => v.iter().find(|n| n.name == name).and_then(|n| n.value.as_ref()),
-            _ => None,
-        }
-    };
-    op.properties.as_ref().and_then(dict).or_else(|| op.attributes.iter().find(|n| n.name == name).and_then(|n| n.value.as_ref()))
+    op.prop(name).and_then(|n| n.value.as_ref()).or_else(|| op.attr(name).and_then(|n| n.value.as_ref()))
 }
 
 /// 单位属性（`constant`、`thread_local_`：只有名字没有值；`prop` 分不出没有和有）在不在。
 fn flag(op: &Operation<'_>, name: &str) -> bool {
-    let set = |a: &NamedAttr<'_>| a.name == name && !matches!(a.value, Some(Attribute::Bool(false)));
-    matches!(&op.properties, Some(Attribute::Dict(v)) if v.iter().any(set)) || op.attributes.iter().any(set)
+    let set = |a: &NamedAttr<'_>| !matches!(a.value, Some(Attribute::Bool(false)));
+    op.prop(name).is_some_and(set) || op.attr(name).is_some_and(set)
 }
 
 /// 按名字查表：二元运算、转换、intrinsic。
@@ -441,53 +433,46 @@ fn intrinsic(name: &str, op: &Operation<'_>) -> Option<Intr> {
     })
 }
 
-/// 一个函数体的名字表（MLIR 的 SSA 名 ⇒ `ValId`，块名 ⇒ `BlockId`）。
-/// 一个名字对应连续的几个值（`%0:2` 的两个结果；`%0#1` 是第二个），⛔ 查的时候不拼字符串。
+/// 一个函数体的编号表（mlirformat 的值 ⇒ `ValId`，块 ⇒ `BlockId`）。
 #[derive(Default)]
 struct Body {
     vals: Vec<Ty>,
-    names: HashMap<String, (ValId, u32)>,
-    blocks: HashMap<String, BlockId>,
+    map: HashMap<ValueId, ValId>,
+    blocks: HashMap<mlircontext::BlockId, BlockId>,
 }
 
 impl Body {
-    /// 定义名字 `name` 的一组值（各自的类型），回第一个。
-    fn define(&mut self, name: &str, tys: impl IntoIterator<Item = Ty>) -> ValId {
-        let first = ValId(u32::try_from(self.vals.len()).expect("值太多"));
-        self.vals.extend(tys);
-        let n = u32::try_from(self.vals.len()).expect("值太多") - first.0;
-        self.names.insert(String::from(name), (first, n));
-        first
+    /// 给值 `v` 编号（类型 `ty`）。
+    fn define(&mut self, v: ValueId, ty: Ty) -> ValId {
+        let id = ValId(u32::try_from(self.vals.len()).expect("值太多"));
+        self.vals.push(ty);
+        self.map.insert(v, id);
+        id
     }
 
-    fn get(&self, v: &Value<'_>) -> Result<ValId, Error> {
-        let i = v.index.unwrap_or(0);
-        self.names
-            .get(&*v.name)
-            .filter(|&&(_, n)| i < n)
-            .map(|&(first, _)| ValId(first.0 + i))
-            .ok_or_else(|| Error::Parse(format!("没定义的值 %{}{}", v.name, v.index.map_or_else(String::new, |i| format!("#{i}")))))
+    fn get(&self, v: ValueId) -> Result<ValId, Error> {
+        self.map.get(&v).copied().ok_or_else(|| Error::Parse(format!("没定义的值 {v:?}")))
     }
 
-    fn all(&self, vs: &[Value<'_>]) -> Result<Vec<ValId>, Error> {
-        vs.iter().map(|v| self.get(v)).collect()
+    fn all(&self, vs: &[ValueId]) -> Result<Vec<ValId>, Error> {
+        vs.iter().map(|&v| self.get(v)).collect()
     }
 
-    fn block(&self, label: &str) -> Result<BlockId, Error> {
-        self.blocks.get(label).copied().ok_or_else(|| Error::Parse(format!("没有块 ^{label}")))
+    fn block(&self, b: mlircontext::BlockId) -> Result<BlockId, Error> {
+        self.blocks.get(&b).copied().ok_or_else(|| Error::Parse(format!("没有块 {b:?}")))
     }
 
-    fn target(&self, label: &str, args: &[Value<'_>]) -> Result<Target, Error> {
-        Ok(Target { block: self.block(label)?, args: self.all(args)? })
+    fn target(&self, b: mlircontext::BlockId, args: &[ValueId]) -> Result<Target, Error> {
+        Ok(Target { block: self.block(b)?, args: self.all(args)? })
     }
 }
 
 impl Module {
-    fn top(&mut self, op: &Operation<'_>, reg: &Registry<'_>) -> Result<(), Error> {
-        match &*op.name {
-            "llvm.func" => self.function(op, reg),
-            "llvm.mlir.global" => self.global(op, reg),
-            "llvm.mlir.alias" => self.alias(op, reg),
+    fn top(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
+        match ssa.name(id) {
+            "llvm.func" => self.function(ssa, id, reg),
+            "llvm.mlir.global" => self.global(ssa, id, reg),
+            "llvm.mlir.alias" => self.alias(ssa, id, reg),
             // 只影响元数据 / 链接器提示的
             "llvm.module_flags" | "llvm.comdat" | "llvm.metadata" | "llvm.compiler.used" | "llvm.used" | "llvm.mlir.global_ctors" | "llvm.mlir.global_dtors" | "llvm.linker_options" | "llvm.dependent_libraries" => Ok(()),
             n => Err(Error::Op { op: String::from(n), why: String::from("顶层不认识") }),
@@ -510,33 +495,55 @@ impl Module {
             Type::Index => Types::I32,
             Type::Shaped(s) if s.kind == ShapedKind::Vector => {
                 let n = match s.shape.as_deref() {
-                    Some([mlirformat::Dim::Static(n)]) => u32::try_from(*n).map_err(|_| bad())?,
+                    Some([Dim::Static(n)]) => u32::try_from(*n).map_err(|_| bad())?,
                     _ => return Err(bad()),
                 };
                 let e = self.ty(&s.elem)?;
                 self.types.get(Kind::Vector(n, e))
             }
-            Type::Extended(_) => match LlvmType::try_from(t).map_err(|()| bad())? {
-                LlvmType::Void => Types::VOID,
-                LlvmType::Ptr(_) => Types::PTR,
-                LlvmType::Array(n, e) => {
-                    let e = self.ty(&e)?;
-                    self.types.get(Kind::Array(n, e))
-                }
-                LlvmType::Struct { name, opaque: true, .. } => self.types.get(Kind::Opaque(name.unwrap_or_default())),
-                // 只有名字的（引用外层的具名结构体）没有字段
-                LlvmType::Struct { body, packed, .. } => {
-                    let fields = body.unwrap_or_default().iter().map(|f| self.ty(f)).collect::<Result<Vec<_>, _>>()?;
-                    self.types.get(Kind::Struct(fields, packed))
-                }
-                LlvmType::Func { ret, params, vararg } => {
-                    let r = self.ty(&ret)?;
-                    let args = params.iter().map(|a| self.ty(a)).collect::<Result<Vec<_>, _>>()?;
-                    self.types.get(Kind::Func(r, args, vararg))
-                }
-                LlvmType::Label | LlvmType::Metadata | LlvmType::X86Amx | LlvmType::PpcFp128 => return Err(bad()),
-            },
+            Type::Extended(e) if e.name.starts_with("llvm.") => {
+                let l = LlvmType::parse(e.mnemonic(), e.body.as_deref()).map_err(Error::Parse)?;
+                self.lty(&l).map_err(|()| bad())?
+            }
             _ => return Err(bad()),
+        })
+    }
+
+    /// llvm 方言类型 ⇒ 内部类型。
+    fn lty(&mut self, t: &LlvmType) -> Result<Ty, ()> {
+        Ok(match t {
+            LlvmType::Void => Types::VOID,
+            LlvmType::Ptr => Types::PTR,
+            LlvmType::Int(w) => self.types.int(*w),
+            LlvmType::Index => Types::I32,
+            LlvmType::Float(k) => match k.as_str() {
+                "f32" => Types::FLOAT,
+                "f64" => Types::DOUBLE,
+                "f16" => self.types.get(Kind::Half),
+                "bf16" => self.types.get(Kind::BFloat),
+                "f128" => self.types.get(Kind::Fp128),
+                _ => return Err(()),
+            },
+            LlvmType::Array(n, e) => {
+                let e = self.lty(e)?;
+                self.types.get(Kind::Array(*n, e))
+            }
+            LlvmType::Vector(n, e) => {
+                let e = self.lty(e)?;
+                self.types.get(Kind::Vector(*n, e))
+            }
+            LlvmType::Struct { name, opaque: true, .. } => self.types.get(Kind::Opaque(name.clone().unwrap_or_default())),
+            // 只有名字的（引用外层的具名结构体）没有字段
+            LlvmType::Struct { body, packed, .. } => {
+                let fields = body.as_deref().unwrap_or_default().iter().map(|f| self.lty(f)).collect::<Result<Vec<_>, _>>()?;
+                self.types.get(Kind::Struct(fields, *packed))
+            }
+            LlvmType::Func { ret, params, vararg } => {
+                let r = self.lty(ret)?;
+                let args = params.iter().map(|a| self.lty(a)).collect::<Result<Vec<_>, _>>()?;
+                self.types.get(Kind::Func(r, args, *vararg))
+            }
+            LlvmType::Other(_) => return Err(()),
         })
     }
 
@@ -592,7 +599,8 @@ impl Module {
     }
 
     /// ⚠ 直接读属性、借用函数体，⛔ `to_op::<LLVMFuncOp>()`：它经 serde 把整个函数体深拷贝一遍（大模块里占了转换时间的大头）。
-    fn function(&mut self, op: &Operation<'_>, reg: &Registry<'_>) -> Result<(), Error> {
+    fn function(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
+        let op = ssa.op(id);
         let name = String::from(prop(op, "sym_name").and_then(Attr::lit).ok_or_else(|| Error::Parse(String::from("llvm.func 没有名字")))?);
         // 改函数怎么出代码的属性：⛔ 悄悄当普通函数（`interrupt` 要存全部寄存器、`mret` 返回；`naked` 没有序言 / 尾声）
         // passthrough 的每项：`"名字"` 或 `["名字", "值"]`
@@ -633,8 +641,8 @@ impl Module {
             vals: Vec::new(),
             name,
         };
-        if let Some(body) = op.regions.first().filter(|r| !r.blocks.is_empty()) {
-            let (blocks, vals) = self.body(body, reg).map_err(|e| match e {
+        if let Some(&body) = op.regions().first().filter(|&&r| !ssa.blocks(r).is_empty()) {
+            let (blocks, vals) = self.body(ssa, body, reg).map_err(|e| match e {
                 Error::Op { op, why } => Error::Op { op, why: format!("{}：{why}", func.name) },
                 e => e,
             })?;
@@ -646,41 +654,37 @@ impl Module {
     }
 
     /// 函数体：先给所有块参数、op 结果编号（MLIR 的块次序不一定是支配次序），再逐条转。
-    fn body(&mut self, region: &Region<'_>, reg: &Registry<'_>) -> Result<(Vec<Block>, Vec<Ty>), Error> {
+    fn body(&mut self, ssa: &SsaCfg<'_>, region: RegionId, reg: &Registry<'_>) -> Result<(Vec<Block>, Vec<Ty>), Error> {
         let mut b = Body::default();
-        for (i, blk) in region.blocks.iter().enumerate() {
-            b.blocks.insert(String::from(blk.label.as_deref().unwrap_or("")), BlockId(u32::try_from(i).expect("块太多")));
+        let blks = ssa.blocks(region);
+        for (i, &blk) in blks.iter().enumerate() {
+            b.blocks.insert(blk, BlockId(u32::try_from(i).expect("块太多")));
         }
         let mut params = Vec::new();
-        for blk in &region.blocks {
-            let mut ps = Vec::with_capacity(blk.args.len());
-            for a in &blk.args {
-                let t = self.ty(&a.ty)?;
-                ps.push(b.define(&a.name, [t]));
+        for &blk in blks {
+            let mut ps = Vec::with_capacity(ssa.args(blk).len());
+            for &a in ssa.args(blk) {
+                let t = self.ty(ssa.value_type(a))?;
+                ps.push(b.define(a, t));
             }
             params.push(ps);
-            for op in &blk.ops {
-                // `%r:n` 占 n 个结果类型
-                let mut tys = op.ty.results.iter();
-                for r in &op.results {
-                    let n = r.count.unwrap_or(1) as usize;
-                    let ts = tys.by_ref().take(n).map(|t| self.ty(t)).collect::<Result<Vec<_>, _>>()?;
-                    if ts.len() != n {
-                        return Err(Error::Op { op: String::from(&*op.name), why: String::from("结果个数与结果类型对不上") });
-                    }
-                    b.define(&r.name, ts);
+            for op in ssa.block_ops(blk) {
+                for &r in ssa.results(op) {
+                    let t = self.ty(ssa.value_type(r))?;
+                    b.define(r, t);
                 }
             }
         }
         let mut blocks = Vec::new();
-        for (blk, params) in region.blocks.iter().zip(params) {
+        for (&blk, params) in blks.iter().zip(params) {
             let mut insts = Vec::new();
-            for op in &blk.ops {
-                let ns = op.name.split_once('.').map_or(&*op.name, |(ns, _)| ns);
-                let dialect = reg.find_dialect(ns).ok_or_else(|| Error::Op { op: String::from(&*op.name), why: format!("没有注册 `{ns}` 方言") })?;
-                let mut cx = Lowering { module: self, body: &mut b, op, insts: &mut insts };
+            for id in ssa.block_ops(blk) {
+                let name = ssa.name(id);
+                let ns = name.split_once('.').map_or(name, |(ns, _)| ns);
+                let dialect = reg.find_dialect(ns).ok_or_else(|| Error::Op { op: String::from(name), why: format!("没有注册 `{ns}` 方言") })?;
+                let mut cx = Lowering { module: self, body: &mut b, ssa, id, op: ssa.op(id), insts: &mut insts };
                 dialect.lower(&mut cx).map_err(|e| match e {
-                    Error::Parse(why) => Error::Op { op: String::from(&*op.name), why },
+                    Error::Parse(why) => Error::Op { op: String::from(name), why },
                     e => e,
                 })?;
             }
@@ -695,11 +699,12 @@ impl Module {
 
     /// 一条 op ⇒ 内部的 `Op`。
     #[allow(clippy::too_many_lines, reason = "一种 op 一支")]
-    fn op(&mut self, op: &Operation<'_>, b: &Body, result: Option<ValId>) -> Result<Op, Error> {
-        let name = &*op.name;
+    fn op(&mut self, ssa: &SsaCfg<'_>, id: OpId, b: &Body, result: Option<ValId>) -> Result<Op, Error> {
+        let op = ssa.op(id);
+        let name = ssa.name(id);
         // 第 i 个操作数（⛔ 不预先收成 Vec；缺了报错而不是越界）
-        let arg = |i: usize| op.operands.get(i).ok_or_else(|| Error::Parse(format!("少了第 {} 个操作数", i + 1))).and_then(|v| b.get(v));
-        let typed = |e: mlirformat::Error| Error::Parse(e.0);
+        let arg = |i: usize| op.operands().get(i).ok_or_else(|| Error::Parse(format!("少了第 {} 个操作数", i + 1))).and_then(|&v| b.get(v));
+        let typed = || Error::Parse(format!("`{name}` 的操作数 / 属性不对"));
         let res_ty = result.map(|r| b.vals[r.0 as usize]);
         if let Some(k) = binop(name) {
             return Ok(Op::Bin(k, arg(0)?, arg(1)?));
@@ -709,37 +714,37 @@ impl Module {
         }
         // `llvm.call_intrinsic`（没有专门 op 的 intrinsic）按基名查同一张表
         if let Some(i) = intrinsic_base(op).and_then(|base| intrinsic(base, op)) {
-            return Ok(Op::Intr(i, b.all(&op.operands)?));
+            return Ok(Op::Intr(i, b.all(op.operands())?));
         }
         Ok(match name {
             "llvm.mlir.constant" => Op::Const(self.constant(prop(op, "value").ok_or_else(|| Error::Parse(String::from("没有 value")))?, res_ty.unwrap_or(Types::I32))?),
             "llvm.mlir.zero" => Op::Const(Const::Zero),
             "llvm.mlir.undef" | "llvm.mlir.poison" => Op::Const(Const::Undef),
             "llvm.mlir.addressof" => Op::Const(Const::Global(prop(op, "global_name").and_then(Attr::symbol).ok_or_else(|| Error::Parse(String::from("没有 global_name")))?, 0)),
-            "llvm.return" => Op::Ret(op.operands.first().map(|v| b.get(v)).transpose()?),
+            "llvm.return" => Op::Ret(op.operands().first().map(|&v| b.get(v)).transpose()?),
             "llvm.unreachable" => Op::Unreachable,
             "llvm.br" => {
-                let o = llvm::BrOp::try_from(op).map_err(typed)?;
-                Op::Br(b.target(&o.dest, &o.dest_operands)?)
+                let o = ssa.get::<llvm::BrOp>(id).ok_or_else(typed)?;
+                Op::Br(b.target(o.dest, &o.dest_operands)?)
             }
             "llvm.cond_br" => {
-                let o = llvm::CondBrOp::try_from(op).map_err(typed)?;
-                Op::CondBr(b.get(&o.condition)?, b.target(&o.true_dest, &o.true_dest_operands)?, b.target(&o.false_dest, &o.false_dest_operands)?)
+                let o = ssa.get::<llvm::CondBrOp>(id).ok_or_else(typed)?;
+                Op::CondBr(b.get(o.condition)?, b.target(o.true_dest, &o.true_dest_operands)?, b.target(o.false_dest, &o.false_dest_operands)?)
             }
             "llvm.switch" => {
-                let o = llvm::SwitchOp::try_from(op).map_err(typed)?;
-                let bits = self.types.bits(b.vals[b.get(&o.value)?.0 as usize]).unwrap_or(32);
+                let o = ssa.get::<llvm::SwitchOp>(id).ok_or_else(typed)?;
+                let bits = self.types.bits(b.vals[b.get(o.value)?.0 as usize]).unwrap_or(32);
                 let values = o.case_values.as_ref().map(|v| Self::dense_ints(v)).transpose()?.unwrap_or_default();
                 let segments = o.case_operand_segments.dense();
                 let mut at = 0usize;
                 let mut cases = Vec::new();
-                for (i, dest) in o.case_destinations.iter().enumerate() {
+                for (i, &dest) in o.case_destinations.iter().enumerate() {
                     let n = usize::try_from(segments.get(i).copied().unwrap_or(0)).unwrap_or(0);
                     let v = values.get(i).copied().unwrap_or(0);
                     cases.push((Self::mask(v, bits), b.target(dest, &o.case_operands[at..at + n])?));
                     at += n;
                 }
-                Op::Switch(b.get(&o.value)?, b.target(&o.default_destination, &o.default_operands)?, cases)
+                Op::Switch(b.get(o.value)?, b.target(o.default_destination, &o.default_operands)?, cases)
             }
             "llvm.fneg" => Op::FNeg(arg(0)?),
             "llvm.icmp" => Op::ICmp(Self::pred(op, [IPred::Eq, IPred::Ne, IPred::Slt, IPred::Sle, IPred::Sgt, IPred::Sge, IPred::Ult, IPred::Ule, IPred::Ugt, IPred::Uge])?, arg(0)?, arg(1)?),
@@ -749,14 +754,14 @@ impl Module {
                 arg(1)?,
             ),
             "llvm.alloca" => {
-                let o = llvm::AllocaOp::try_from(op).map_err(typed)?;
+                let o = ssa.get::<llvm::AllocaOp>(id).ok_or_else(typed)?;
                 let ty = self.ty(o.elem_type.ty().ok_or_else(|| Error::Parse(String::from("没有 elem_type")))?)?;
                 Op::Alloca { ty, count: arg(0)?, align: Self::uint(op, "alignment").max(1) }
             }
             "llvm.load" => Op::Load { ptr: arg(0)?, align: Self::uint(op, "alignment"), volatile: flag(op, "volatile_"), atomic: Self::order(op, "ordering") },
             "llvm.store" => Op::Store { val: arg(0)?, ptr: arg(1)?, align: Self::uint(op, "alignment"), volatile: flag(op, "volatile_"), atomic: Self::order(op, "ordering") },
             "llvm.getelementptr" => {
-                let o = llvm::GEPOp::try_from(op).map_err(typed)?;
+                let o = ssa.get::<llvm::GEPOp>(id).ok_or_else(typed)?;
                 let src = self.ty(o.elem_type.ty().ok_or_else(|| Error::Parse(String::from("没有 elem_type")))?)?;
                 let mut dynamic = b.all(&o.dynamic_indices)?.into_iter();
                 let indices = o
@@ -765,13 +770,13 @@ impl Module {
                     .into_iter()
                     .map(|i| if i == i64::from(i32::MIN) { dynamic.next().map(Index::Dyn).ok_or_else(|| Error::Parse(String::from("动态下标不够"))) } else { Ok(Index::Const(i)) })
                     .collect::<Result<Vec<_>, _>>()?;
-                Op::Gep { src, base: b.get(&o.base)?, indices }
+                Op::Gep { src, base: b.get(o.base)?, indices }
             }
             "llvm.select" => Op::Select(arg(0)?, arg(1)?, arg(2)?),
             "llvm.freeze" => Op::Freeze(arg(0)?),
             "llvm.extractvalue" => Op::ExtractValue(arg(0)?, Self::position(op)?),
             "llvm.insertvalue" => Op::InsertValue(arg(0)?, arg(1)?, Self::position(op)?),
-            "llvm.call" => self.call(op, b)?,
+            "llvm.call" => self.call(ssa, id, b)?,
             "llvm.atomicrmw" => {
                 const OPS: [RmwOp; 15] = [RmwOp::Xchg, RmwOp::Add, RmwOp::Sub, RmwOp::And, RmwOp::Nand, RmwOp::Or, RmwOp::Xor, RmwOp::Max, RmwOp::Min, RmwOp::UMax, RmwOp::UMin, RmwOp::FAdd, RmwOp::FSub, RmwOp::FMax, RmwOp::FMin];
                 let k = usize::try_from(Self::uint(op, "bin_op")).unwrap_or(usize::MAX);
@@ -806,8 +811,8 @@ impl Module {
         prop(op, "position").map(Attr::dense).unwrap_or_default().into_iter().map(|v| u32::try_from(v).map_err(|_| Error::Parse(format!("position {v}")))).collect()
     }
 
-    fn call(&mut self, op: &Operation<'_>, b: &Body) -> Result<Op, Error> {
-        let o = llvm::CallOp::try_from(op).map_err(|e| Error::Parse(e.0))?;
+    fn call(&mut self, ssa: &SsaCfg<'_>, id: OpId, b: &Body) -> Result<Op, Error> {
+        let o = ssa.get::<llvm::CallOp>(id).ok_or_else(|| Error::Parse(String::from("llvm.call 的操作数 / 属性不对")))?;
         let mut operands = b.all(&o.callee_operands)?;
         let callee = match o.callee.as_ref().and_then(Attr::symbol) {
             Some(name) => Callee::Direct(name),
@@ -1044,7 +1049,8 @@ impl Module {
     }
 
     /// ⚠ 同 [`Self::function`]：直接读属性，⛔ `to_op`（`value` 可能是几 MB 的 dense 常量，serde 会整个拷一遍）。
-    fn global(&mut self, op: &Operation<'_>, reg: &Registry<'_>) -> Result<(), Error> {
+    fn global(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
+        let op = ssa.op(id);
         let name = String::from(prop(op, "sym_name").and_then(Attr::lit).unwrap_or_default());
         // llvm.used / llvm.compiler.used / llvm.global_ctors 一类（appending）：只给优化器 / 链接器看，⛔ 不出数据
         if name.starts_with("llvm.") {
@@ -1052,10 +1058,10 @@ impl Module {
         }
         let ty = self.ty(prop(op, "global_type").and_then(Attr::ty).ok_or_else(|| Error::Parse(format!("{name}：没有 global_type")))?)?;
         let linkage = Self::linkage(prop(op, "linkage"));
-        let region = op.regions.first().filter(|r| !r.blocks.is_empty());
+        let region = op.regions().first().copied().filter(|&r| !ssa.blocks(r).is_empty());
         let init = match (prop(op, "value"), region) {
             (Some(v), _) => Some(self.constant(v, ty)?),
-            (None, Some(r)) => Some(self.initializer(r, reg)?),
+            (None, Some(r)) => Some(self.initializer(ssa, r, reg)?),
             (None, None) if linkage == Linkage::Common => Some(Const::Zero),
             (None, None) => None,
         };
@@ -1073,9 +1079,10 @@ impl Module {
         Ok(())
     }
 
-    fn alias(&mut self, op: &Operation<'_>, reg: &Registry<'_>) -> Result<(), Error> {
-        let region = op.regions.first().ok_or_else(|| Error::Op { op: String::from("llvm.mlir.alias"), why: String::from("没有初值区域") })?;
-        let target = self.initializer(region, reg)?;
+    fn alias(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
+        let op = ssa.op(id);
+        let &region = op.regions().first().ok_or_else(|| Error::Op { op: String::from("llvm.mlir.alias"), why: String::from("没有初值区域") })?;
+        let target = self.initializer(ssa, region, reg)?;
         self.aliases.push(Alias {
             name: String::from(prop(op, "sym_name").and_then(Attr::lit).unwrap_or_default()),
             linkage: Self::linkage(prop(op, "linkage")),
@@ -1086,8 +1093,8 @@ impl Module {
     }
 
     /// 初值区域：常量、`addressof`、`insertvalue`、常量下标的 `getelementptr`、指针 / 整数互转 … 折成一个常量。
-    fn initializer(&mut self, region: &Region<'_>, reg: &Registry<'_>) -> Result<Const, Error> {
-        let (blocks, vals) = self.body(region, reg)?;
+    fn initializer(&mut self, ssa: &SsaCfg<'_>, region: RegionId, reg: &Registry<'_>) -> Result<Const, Error> {
+        let (blocks, vals) = self.body(ssa, region, reg)?;
         let mut env: HashMap<ValId, Const> = HashMap::new();
         for inst in blocks.iter().flat_map(|b| &b.insts) {
             let get = |v: &ValId| env.get(v).cloned().ok_or_else(|| Error::Parse(String::from("初值里用了不是常量的值")));
@@ -1174,7 +1181,7 @@ impl Module {
 #[cfg(test)]
 mod tests {
     use super::Module;
-    use mlirformat::{Attribute, Str};
+    use mlircontext::{Attribute, Str};
 
     fn lit(s: &str) -> Result<i128, String> {
         Module::int_lit(&Attribute::Int { lit: Str::Borrowed(s), ty: None }).map_err(|e| e.to_string())
