@@ -1,0 +1,11 @@
+# 导出内置扩展表的助记符（tools/gen-syntax/README.md）。独立的 workspace，不进 riscvc 的包。
+[package]
+name = "gen-syntax"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+riscvc = { path = "../.." }
+
+[workspace]
