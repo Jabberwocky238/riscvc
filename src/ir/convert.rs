@@ -822,12 +822,12 @@ impl Module {
         let fty = match o.var_callee_type.as_ref().and_then(Attr::ty) {
             Some(t) => self.ty(t)?,
             None => {
-                let ret = match o.result.first() {
-                    Some(t) => self.ty(t)?,
+                // 类型取自值本身（op 结构体的类型字段读回时不一定填了）
+                let ret = match ssa.results(id).first() {
+                    Some(&r) => b.vals[b.get(r)?.0 as usize],
                     None => Types::VOID,
                 };
-                let skip = usize::from(matches!(callee, Callee::Indirect(_)));
-                let params = o.callee_operands_ty.iter().skip(skip).map(|t| self.ty(t)).collect::<Result<Vec<_>, _>>()?;
+                let params = operands.iter().map(|v| b.vals[v.0 as usize]).collect();
                 self.types.get(Kind::Func(ret, params, false))
             }
         };
