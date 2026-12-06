@@ -105,10 +105,12 @@ impl Cursor<'_> {
 fn add(pm: PassManager, name: &str, opts: &str) -> Result<PassManager, String> {
     let mut index_bits = 64;
     let mut region_simplify = RegionSimplify::default();
+    let mut bare_ptr = false;
     for kv in opts.split_whitespace() {
         let (k, v) = kv.split_once('=').ok_or_else(|| format!("{name} 的选项 `{kv}` 应写成 k=v"))?;
         match (k, v) {
             ("index-bitwidth", v) => index_bits = v.parse().map_err(|_| format!("{name}：index-bitwidth = `{v}` 不是数"))?,
+            ("use-bare-ptr-memref-call-conv", v) if name == "convert-func-to-llvm" => bare_ptr = v == "true" || v == "1",
             ("region-simplify", "normal") if name == "canonicalize" => region_simplify = RegionSimplify::Normal,
             ("region-simplify", "aggressive") if name == "canonicalize" => region_simplify = RegionSimplify::Aggressive,
             // 本来就是这个行为的选项
@@ -128,7 +130,7 @@ fn add(pm: PassManager, name: &str, opts: &str) -> Result<PassManager, String> {
         "convert-arith-to-llvm" => pm.add(ArithToLlvm::new(types)),
         "convert-index-to-llvm" => pm.add(IndexToLlvm::new(types)),
         "convert-cf-to-llvm" => pm.add(CfToLlvm::new(types)),
-        "convert-func-to-llvm" => pm.add(FuncToLlvm::new(types)),
+        "convert-func-to-llvm" => pm.add(FuncToLlvm::new(types).bare_ptr_call_conv(bare_ptr)),
         "convert-ub-to-llvm" => pm.add(UbToLlvm::new(types)),
         "reconcile-unrealized-casts" => pm.add(ReconcileUnrealizedCasts::new()),
         "canonicalize" => pm.add(Canonicalize::new().region_simplify(region_simplify)),

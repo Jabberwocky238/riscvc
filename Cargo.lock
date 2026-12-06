@@ -227,9 +227,9 @@ dependencies = [
 
 [[package]]
 name = "mlirpass"
-version = "0.18.0"
+version = "0.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "756a34d4d669b43b9f14500c7655a5abe02b6fe5ae22ad80977a167921812eff"
+checksum = "ed34e1326cf1ad1911896e27efb39c166a693c12289d1f5c34a741c01fd1ce2d"
 dependencies = [
  "mlircontext",
  "mlirformat",

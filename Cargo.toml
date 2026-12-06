@@ -31,7 +31,7 @@ clap = { version = "4.6.7", features = ["derive"], optional = true }
 # ⭐ mliruno：mlircontext（IR 数据）、mlirformat（方言与 MLIR 文字读写，SsaCfg）、mlirpass（高层方言 ⇒ llvm 方言的下降）
 mlircontext = { version = "=0.3.0", optional = true }
 mlirformat = { version = "=0.15.0", optional = true }
-mlirpass = { version = "=0.18.0", optional = true }
+mlirpass = { version = "=0.19.0", optional = true }
 # ⭐ 跑并行任务的执行器：解析、pass、命令行的 -j 共用同一个（ThreadMulti）
 moremath = { version = "=0.2.4", features = ["std"], optional = true }
 object = { version = "0.37", default-features = false, features = ["write_std", "read_core", "elf", "std"], optional = true }
