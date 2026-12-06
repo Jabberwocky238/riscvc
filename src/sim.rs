@@ -231,7 +231,7 @@ impl Cpu {
             Op::Sra => self.set(i.rd, (rs1.cast_signed() >> (rs2 & 31)).cast_unsigned()),
             Op::Or => self.set(i.rd, rs1 | rs2),
             Op::And => self.set(i.rd, rs1 & rs2),
-            Op::Fence | Op::FenceTso | Op::FenceI | Op::Wfi | Op::SfenceVma => {}
+            Op::Fence | Op::FenceTso | Op::FenceI | Op::Wfi | Op::SfenceVma | Op::PrefetchI | Op::PrefetchR | Op::PrefetchW => {}
             Op::Ecall | Op::Ebreak | Op::Mret | Op::Sret | Op::Dret => return Err(Stop::Trap(w)),
         }
         Ok(next)

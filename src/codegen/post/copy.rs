@@ -93,6 +93,7 @@ fn shape(x: &Inst, clob: Set) -> Option<Shape> {
             Base::R => plain(d(rd), true, &[(Slot::Rs1, xr(rs1)), (Slot::Rs2, xr(rs2))]),
             Base::Store | Base::Branch | Base::Sfence => plain(None, false, &[(Slot::Rs1, xr(rs1)), (Slot::Rs2, xr(rs2))]),
             Base::Fence => plain(None, false, &[]),
+            Base::Prefetch => plain(None, false, &[(Slot::Rs1, xr(rs1))]),
             // ecall / ebreak / mret …
             Base::Fixed => None,
         },

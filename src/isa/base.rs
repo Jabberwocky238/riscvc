@@ -33,6 +33,8 @@ pub enum Base {
     Fixed,
     /// `rs1, rs2`（`sfence.vma`）
     Sfence,
+    /// `imm(rs1)`，`imm` 低 5 位为 0（`prefetch.*`：`ori zero, rs1, imm` 里 rs2 位段是预取种类）
+    Prefetch,
 }
 
 impl Base {
@@ -48,6 +50,7 @@ impl Base {
             Self::Imm | Self::Load | Self::Jalr => (v & 0xfff) << 20,
             Self::Shift => (v & 0x1f) << 20,
             Self::Fence => (v & 0xff) << 20,
+            Self::Prefetch => field(v, 5, 7) << 25,
             _ => 0,
         }
     }
@@ -61,6 +64,7 @@ impl Base {
             Self::Branch => imm >= -(1 << 12) && imm < (1 << 12) && imm % 2 == 0,
             Self::Imm | Self::Load | Self::Jalr | Self::Store => imm >= -2048 && imm < 2048,
             Self::Shift => imm >= 0 && imm < 32,
+            Self::Prefetch => imm >= -2048 && imm < 2048 && imm % 32 == 0,
             _ => true,
         }
     }
@@ -84,6 +88,7 @@ impl Layout for Base {
             Self::Fence => 0xf00f_ffff,
             Self::Fixed => 0xffff_ffff,
             Self::Sfence => 0xfe00_7fff,
+            Self::Prefetch => 0x01f0_7fff,
         }
     }
 
@@ -92,6 +97,7 @@ impl Layout for Base {
         let regs = match self {
             Self::U | Self::J => rd << 7,
             Self::Branch | Self::Store | Self::Sfence => rs1 << 15 | rs2 << 20,
+            Self::Prefetch => rs1 << 15,
             Self::Jalr | Self::Load | Self::Imm | Self::Shift => rd << 7 | rs1 << 15,
             Self::R => rd << 7 | rs1 << 15 | rs2 << 20,
             Self::Fence | Self::Fixed => 0,
@@ -108,6 +114,7 @@ impl Layout for Base {
             Self::Imm | Self::Load | Self::Jalr => sext(field(w, 20, 12), 12),
             Self::Shift => field(w, 20, 5) as i32,
             Self::Fence => field(w, 20, 8) as i32,
+            Self::Prefetch => sext(field(w, 25, 7) << 5, 12),
             _ => 0,
         };
         Some(Fields::regs_of(w).with_imm(imm))
@@ -127,6 +134,7 @@ impl Layout for Base {
             Self::Fence => format!("{}, {}", Style::fence(f.imm >> 4), Style::fence(f.imm & 0xf)),
             Self::Fixed => String::new(),
             Self::Sfence => format!("{}, {}", x(rs1), x(rs2)),
+            Self::Prefetch => format!("{}({})", s.imm(f.imm), x(rs1)),
         }
     }
 
@@ -152,6 +160,8 @@ impl Layout for Base {
             (Self::Fixed, []) => Ok((f, Vec::new())),
             (Self::Sfence, [Xr(a), Xr(b)]) => Ok((f.x(0, *a, *b), Vec::new())),
             (Self::Sfence, [Xr(a)]) => Ok((f.x(0, *a, 0), Vec::new())),
+            (Self::Prefetch, [Mem(Expr::Num(k), rs)]) if self.fits(*k) => Ok((f.x(0, *rs, 0).with_imm(i32::try_from(*k).unwrap_or_default()), Vec::new())),
+            (Self::Prefetch, [Mem(Expr::Num(k), _)]) => Err(format!("prefetch 的偏移 {k} 须是 32 的倍数、在 [-2048, 2048) 里")),
             _ => Err(bad()),
         }
     }
@@ -254,6 +264,13 @@ pub enum Rv32i {
     Dret,
     #[isa("sfence.vma", Sfence, 0x1200_0073)]
     SfenceVma,
+    // 同 LLVM（psABI #474）：预取 hint 不开 Zicbop 也认，比 `ori` 优先
+    #[isa("prefetch.i", Prefetch, 0x6013)]
+    PrefetchI,
+    #[isa("prefetch.r", Prefetch, 0x0010_6013)]
+    PrefetchR,
+    #[isa("prefetch.w", Prefetch, 0x0030_6013)]
+    PrefetchW,
 }
 
 /// RV32I 的打印别名（LLVM `InstAlias` 里 EmitPriority ≠ 0 的那些）。
@@ -351,6 +368,16 @@ fn alias(i: &Inst<Rv32i>, pc: u64, s: Style) -> Option<(String, String)> {
             "zext.b"
         }
         (Rv32i::Fence, _, _, _, 0xff) => "fence",
+        // 同 LLVM（psABI #474）：下面几个 hint 不开 Zihintpause / Zicfilp / Zihintntl 也印成别名
+        (Rv32i::Fence, _, _, _, 0x10) => "pause",
+        (Rv32i::Auipc, 0, ..) => {
+            out = format!("{imm:#x}");
+            "lpad"
+        }
+        (Rv32i::Add, 0, 0, 2, _) => "ntl.p1",
+        (Rv32i::Add, 0, 0, 3, _) => "ntl.pall",
+        (Rv32i::Add, 0, 0, 4, _) => "ntl.s1",
+        (Rv32i::Add, 0, 0, 5, _) => "ntl.all",
         (Rv32i::SfenceVma, _, 0, 0, _) => "sfence.vma",
         (Rv32i::SfenceVma, _, _, 0, _) => {
             out = x(rs1);

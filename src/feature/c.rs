@@ -537,6 +537,12 @@ macro_rules! compressed {
                     if $rows[c.row].name == "c.unimp" {
                         return String::from("unimp");
                     }
+                    // 同 LLVM（psABI #474）：有 Zca 就认 `c.ntl.*`（`c.add zero, x2..x5`）
+                    if $rows[c.row].name == "c.add" && c.rd == 0 {
+                        if let Some(n) = ["c.ntl.p1", "c.ntl.pall", "c.ntl.s1", "c.ntl.all"].get(usize::from(c.rs2).wrapping_sub(2)) {
+                            return String::from(*n);
+                        }
+                    }
                     if let Some(i) = c.wide(&$rows) {
                         return i.print(pc, style);
                     }
