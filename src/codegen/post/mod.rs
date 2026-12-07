@@ -3,6 +3,7 @@
 //! ```text
 //! frame    栈帧布局（溢出槽、被调方保存寄存器、帧指针）
 //! lower    机器 IR + 分配结果 ⇒ PFunc（序言 / 尾声、regalloc2 的搬运、select 切成块）
+//! shrink   收缩包装：序言 / 尾声挪到真正用到栈帧的那一段（同 LLVM ShrinkWrap）
 //! branch   分支折叠：穿过空块、两边同目标的条件跳转变无条件、删走不到的块；
 //!          之后重排块布局，让跳转尽量落成「下一块」（同 LLVM MachineBlockPlacement）
 //! copy     分配后的拷贝消除（同 LLVM MachineCopyPropagation；⭐ regalloc2 自己没有这一步）
@@ -22,6 +23,7 @@ mod pool;
 pub use pool::Pool;
 mod print;
 mod relax;
+mod shrink;
 
 use super::isel::Selected;
 use super::mir::MFunc;
@@ -101,6 +103,10 @@ pub struct PFunc {
     pub tables: Vec<Vec<usize>>,
     /// 一份收尾（恢复寄存器、退栈）的指令条数：返回块里的这几条不算进尾复制的预算（[`branch`]）。
     pub epilogue: usize,
+    /// 入口块最前面序言的条数；0 ⇒ 不做收缩包装（[`shrink`]）。
+    prologue: usize,
+    /// 序言存的寄存器（[`copy`] 的位集：整数 `0..32`、浮点 `32..64`）。
+    saved: u64,
 }
 
 impl PFunc {
@@ -109,6 +115,7 @@ impl PFunc {
     /// `fpr_spill`：整数溢出槽放进空着的浮点寄存器（见 [`fslot`]）。
     pub fn new(sel: &Selected, mf: &MFunc, out: &Output, id: usize, fpr_spill: bool) -> Self {
         let mut f = lower::Lower::new(sel, mf, out, id, fpr_spill).run();
+        f.shrink_wrap(f.prologue, f.saved);
         f.fold_branches();
         f.propagate_copies();
         f.near_constants();

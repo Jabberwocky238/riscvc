@@ -217,7 +217,7 @@ fn exit_live(t: &Term) -> Set {
 }
 
 /// 终结符自己读的。
-fn term_reads(t: &Term) -> Set {
+pub(super) fn term_reads(t: &Term) -> Set {
     match *t {
         Term::Branch { a, b, .. } => bit(xr(a)) | bit(xr(b)),
         _ => 0,

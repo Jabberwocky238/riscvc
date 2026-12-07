@@ -74,7 +74,11 @@ impl<'a> Lower<'a> {
                 k if Self::fits(k) => 1,
                 _ => 2,
             };
-        PFunc { id: self.id, blocks: self.blocks, layout: self.layout, tables: self.sel.tables.clone(), epilogue }
+        // 序言的条数与存的寄存器（收缩包装用；帧指针、可变参数的序言不止存寄存器 ⇒ 记 0 不做）
+        // 没有帧指针、可变参数时序言与尾声一样长（调 sp + 存 / 取各寄存器）
+        let prologue = if self.frame.fp || self.frame.varargs.is_some() { 0 } else { epilogue };
+        let saved = self.frame.saves.iter().fold(0u64, |s, (p, _)| s | 1 << (u32::from(Self::hw(*p)) + if p.class() == RegClass::Int { 0 } else { 32 }));
+        PFunc { id: self.id, blocks: self.blocks, layout: self.layout, tables: self.sel.tables.clone(), epilogue, prologue, saved }
     }
 
     // ---- 出指令 -------------------------------------------------------------------------

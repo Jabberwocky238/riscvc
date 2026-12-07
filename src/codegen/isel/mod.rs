@@ -100,6 +100,9 @@ pub struct Isel<'m> {
     fused: HashMap<ValId, (IPred, ValId, ValId)>,
     /// 本块条件跳转的条件是 33..=64 位的大小比较 ⇒ 先比高字再比低字的两级分支（[`Self::wide_cond_br`]）。
     fused_wide: HashMap<ValId, (IPred, ValId, ValId)>,
+    /// 本块条件跳转的条件是两个 i1 的与 / 或（含 `select a, b, false` / `select a, true, b`），只给它用 ⇒
+    /// （是与, a, b）：出成两级分支（同 SelectionDAGBuilder::visitBr 的 FindMergedConditions）。
+    logic: HashMap<ValId, (bool, ValId, ValId)>,
     /// ≤ 32 位的 ctpop 结果 ⇒（实参, 只拿去和常数比 ⇒ 不用算）：比较改成位运算（[`Self::pop_test`]）。
     pops: HashMap<ValId, (ValId, bool)>,
     /// F 扩展上 float 的取整（floor 一类）⇒（实参, 舍入模式, 只拿去转成 ≤ 32 位整数 ⇒ 不用算）：转换并成一条带舍入模式的 fcvt。
@@ -143,6 +146,7 @@ impl<'m> Isel<'m> {
             uses: vec![0; f.vals.len()],
             fused: HashMap::new(),
             fused_wide: HashMap::new(),
+            logic: HashMap::new(),
             pops: HashMap::new(),
             rounds: HashMap::new(),
             out_args: 0,
@@ -269,6 +273,33 @@ impl<'m> Isel<'m> {
                     (BinOp::Sub, None, Some(c)) => self.adds.insert(r, (*a, -c)),
                     _ => None,
                 };
+            }
+        }
+        // 条件跳转的条件是 i1 的与 / 或 ⇒ 两级分支；两边是本块的 ≤ 32 位比较的照样并进分支
+        for blk in &self.f.blocks {
+            let Some(Op::CondBr(c, ..)) = blk.insts.last().map(|i| &i.op) else { continue };
+            let c = *c;
+            if self.uses[c.0 as usize] != 1 {
+                continue;
+            }
+            let truth = |v: &ValId| ints.get(v).map(|k| k & 1 != 0);
+            let Some(def) = blk.insts.iter().find(|i| i.result == Some(c)) else { continue };
+            let found = match def.op {
+                Op::Bin(BinOp::And, a, b) if self.types().bits(self.ty(c)) == Some(1) => Some((true, a, b)),
+                Op::Bin(BinOp::Or, a, b) if self.types().bits(self.ty(c)) == Some(1) => Some((false, a, b)),
+                Op::Select(x, y, z) if truth(&z) == Some(false) && truth(&y).is_none() => Some((true, x, y)),
+                Op::Select(x, y, z) if truth(&y) == Some(true) && truth(&z).is_none() => Some((false, x, z)),
+                _ => None,
+            };
+            let Some((and, a, b)) = found else { continue };
+            self.logic.insert(c, (and, a, b));
+            for v in [a, b] {
+                if let Some(i) = blk.insts.iter().find(|i| i.result == Some(v))
+                    && let Op::ICmp(p, x, y) = i.op
+                    && self.types().bits(self.ty(x)).is_none_or(|w| w <= 32)
+                {
+                    self.fused.insert(v, (p, x, y));
+                }
             }
         }
         let mut tests: HashMap<ValId, u32> = HashMap::new();
@@ -603,6 +634,10 @@ impl<'m> Isel<'m> {
 
     fn inst(&mut self, inst: &Inst) -> Result<(), Error> {
         let r = inst.result;
+        // 只给条件跳转用的与 / 或：出成两级分支（[`Self::cond_br2`]），值本身不用算
+        if r.is_some_and(|r| self.logic.contains_key(&r)) {
+            return Ok(());
+        }
         match &inst.op {
             Op::Custom { name, args, attrs } => {
                 // ⭐ 交给认得它的扩展包（先 `Options::modules`、再目标里的模块）；都不认 ⇒ 报错，⛔ 不静默跳过
@@ -785,6 +820,9 @@ impl<'m> Isel<'m> {
     }
 
     fn cond_br(&mut self, c: ValId, t: &Target, f: &Target) -> Result<(), Error> {
+        if let Some((and, a, b)) = self.logic.get(&c).copied() {
+            return self.cond_br2(and, a, b, t, f);
+        }
         if let Some((p, x, y)) = self.fused_wide.get(&c).copied() {
             let tb = self.edge(t)?;
             let fb = self.edge(f)?;
@@ -806,6 +844,41 @@ impl<'m> Isel<'m> {
             self.cur = from;
         }
         self.branch(op, a, b, tb, fb);
+        Ok(())
+    }
+
+    /// 两级分支（[`Self::logic`]）：与 ⇒ `a` 不成立去 f、成立再看 `b`；或 ⇒ `a` 成立去 t、不成立再看 `b`。
+    /// t / f 各有两个前驱：每条出边接一个只 `j` 的中转块（⛔ 关键边）。
+    fn cond_br2(&mut self, and: bool, a: ValId, b: ValId, t: &Target, f: &Target) -> Result<(), Error> {
+        let tb = self.edge(t)?;
+        let fb = self.edge(f)?;
+        let via = |s: &mut Self, dst: usize| {
+            let from = s.cur;
+            let e = s.new_block();
+            s.cur = e;
+            s.jump(dst, Vec::new());
+            s.cur = from;
+            e
+        };
+        let test = |s: &mut Self, v: ValId| -> Result<(IOp, R, R), Error> {
+            match s.fused.get(&v).copied() {
+                Some((p, x, y)) => s.compare_branch(p, x, y),
+                None => Ok((IOp::Bne, s.get1(v)?, R::ZERO)),
+            }
+        };
+        let mid = self.new_block();
+        let (op, x, y) = test(self, a)?;
+        if and {
+            let no = via(self, fb);
+            self.branch(op, x, y, mid, no);
+        } else {
+            let yes = via(self, tb);
+            self.branch(op, x, y, yes, mid);
+        }
+        self.cur = mid;
+        let (op, x, y) = test(self, b)?;
+        let (yes, no) = (via(self, tb), via(self, fb));
+        self.branch(op, x, y, yes, no);
         Ok(())
     }
 
