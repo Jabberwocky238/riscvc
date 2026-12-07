@@ -131,3 +131,65 @@ fn division_by_constants_matches_arithmetic() {
     eprintln!("{} 个函数、{n} 次调用，{} 次不对", cases.len(), bad.len());
     assert!(bad.is_empty());
 }
+
+/// i64 的 udiv / urem 以常数（`codegen/isel/divc.rs` 的 `wide_udivrem_const`，同 LLVM 的
+/// expandUDIVREMByConstant；不合条件的调 `__udivdi3` / `__umoddi3`，库由 builtins.s 给）。实参、结果都在 a0:a1。
+#[test]
+fn i64_unsigned_division_by_constants_matches_arithmetic() {
+    let ds: Vec<u64> = vec![
+        2, 3, 5, 6, 7, 9, 10, 12, 15, 17, 24, 25, 60, 100, 255, 257, 641, 1000, 3600, 65535, 65537, 1_000_000, 1_000_000_007, 0x7fff_ffff, 0xffff_ffff,
+        10 << 31, 3 << 32, 5 << 33, 7 << 40, 1 << 40, 0x1_0000_0001, u64::MAX, u64::MAX - 1,
+    ];
+    let mut src = String::new();
+    let mut cases = Vec::new();
+    for op in ["udiv", "urem"] {
+        for &d in &ds {
+            let name = format!("{op}_i64_{d:x}");
+            let _ = write!(
+                src,
+                "\"llvm.func\"() <{{function_type = !llvm.func<i64 (i64)>, linkage = #llvm.linkage<external>, sym_name = \"{name}\"}}> ({{\n^bb0(%x: i64):\n  %c = \"llvm.mlir.constant\"() <{{value = {} : i64}}> : () -> i64\n  %q = \"llvm.{op}\"(%x, %c) : (i64, i64) -> i64\n  \"llvm.return\"(%q) : (i64) -> ()\n}}) : () -> ()\n",
+                d.cast_signed()
+            );
+            cases.push((name, op, d));
+        }
+    }
+    let module = riscvc::ir::Module::try_from(src.as_str()).expect("解析");
+    let asm = module.compile().expect("代码生成");
+    let obj = riscvc::asm::Assembler::new().assemble(&asm).expect("汇编");
+    let lib = riscvc::asm::Assembler::new().assemble(include_str!("../src/builtins.s")).expect("builtins");
+    let elf = riscvc::link::Linker::link(riscvc::link::Options { script: Some(String::from(SCRIPT)), ..Default::default() }, &[("div.o", obj.as_slice()), ("builtins.o", lib.as_slice())]).expect("链接");
+    let file = object::File::parse(elf.as_slice()).unwrap();
+    let addr = |n: &str| file.symbols().find(|s| s.name() == Ok(n)).map(|s| u32::try_from(s.address()).unwrap()).unwrap();
+    let mut cpu = Cpu::default();
+    cpu.load(&elf).unwrap();
+    let mut xs: Vec<u64> = vec![0, 1, 9, 10, 11, 99, 1 << 32, (1 << 32) - 1, (1 << 32) + 1, u64::MAX, u64::MAX - 1, 1 << 63, (1 << 63) - 1, 0x1234_5678_9abc_def0];
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    for _ in 0..300 {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        xs.push(s >> (s % 64));
+        xs.push(s);
+    }
+    let (mut bad, mut n) = (Vec::new(), 0);
+    for (name, op, d) in &cases {
+        let at = addr(name);
+        for &x in &xs {
+            let expect = if *op == "udiv" { x / d } else { x % d };
+            cpu.x[2] = STACK;
+            cpu.x[10] = x as u32;
+            cpu.x[11] = (x >> 32) as u32;
+            assert_eq!(cpu.run(at, RET, 100_000), Stop::Returned, "{name}({x:#x}) 没返回");
+            n += 1;
+            let got = u64::from(cpu.x[10]) | u64::from(cpu.x[11]) << 32;
+            if got != expect {
+                bad.push(format!("{name}({x:#x}) = {got:#x}，应当是 {expect:#x}"));
+            }
+        }
+    }
+    for b in bad.iter().take(20) {
+        eprintln!("✗ {b}");
+    }
+    eprintln!("{} 个函数、{n} 次调用，{} 次不对", cases.len(), bad.len());
+    assert!(bad.is_empty());
+}

@@ -59,7 +59,7 @@ impl Isel<'_> {
     }
 
     /// `op x, k`（`x` 是 `zero` ⇒ `zero`，`k` 是 0 ⇒ `x`）。
-    fn imm0(&mut self, op: IOp, x: R, k: i32) -> R {
+    pub(super) fn imm0(&mut self, op: IOp, x: R, k: i32) -> R {
         if x == R::ZERO || k == 0 { x } else { self.ri(op, x, k) }
     }
 
@@ -422,7 +422,14 @@ impl Isel<'_> {
             BinOp::UDiv | BinOp::SDiv | BinOp::URem | BinOp::SRem => {
                 let y = self.get(b)?;
                 let y = if signed { self.sext_top(y, w) } else { y };
-                if n == 2 {
+                // i64 的无符号除 / 余以常数：不调库（同 LLVM expandDIVREMByConstant）
+                let k = match self.consts.get(&b) {
+                    Some(crate::ir::Const::Int(v)) => Some(*v as u64),
+                    _ => None,
+                };
+                if let Some(q) = k.filter(|_| n == 2 && w == 64).and_then(|d| self.wide_udivrem_const(op, &x, d)) {
+                    q
+                } else if n == 2 {
                     let name = match op {
                         BinOp::UDiv => "__udivdi3",
                         BinOp::SDiv => "__divdi3",

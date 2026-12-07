@@ -7,6 +7,10 @@
 //! | 其他 | `mulhu` / `mulh` 乘魔数 + 移位（魔数同 LLVM 的 `{Uns,S}ignedDivisionByConstantInfo`） | `x − 商 · c` |
 //!
 //! 魔数要 `mulhu` / `mulh`（Zmmul）；没有就只做 2 的幂。
+//!
+//! i64 的无符号除 / 余以常数（[`Isel::wide_udivrem_const`]）同 LLVM 的 `expandUDIVREMByConstantViaUREMDecomposition`：
+//! 除数去掉 2 的幂后若有块宽 W 使 2ᵂ mod d = 1（或 d − 1），把被除数切成 W 位的块相加（或交替加减），
+//! 和对 d 取 32 位余数就是余数；商 = (被除数 − 余数) · d⁻¹ mod 2⁶⁴。不合条件的仍调 `__udivdi3` / `__umoddi3`。
 use super::{Isel, R};
 use crate::feature::Zmmul;
 use crate::ir::BinOp;
@@ -224,6 +228,151 @@ impl Isel<'_> {
                 }
             },
             _ => None,
+        }
+    }
+
+    /// ⭐ i64（`x` 两个字）的 `udiv` / `urem` 除以常数 `d`（同 LLVM `expandUDIVREMByConstantViaUREMDecomposition`）；
+    /// 不合条件 ⇒ `None`（调库）。
+    pub(super) fn wide_udivrem_const(&mut self, op: BinOp, x: &[R], d: u64) -> Option<Vec<R>> {
+        if d <= 1 || x.len() != 2 || !self.has(&Zmmul::Mulhu) || !self.has(&Zmmul::Mul) || !matches!(op, BinOp::UDiv | BinOp::URem) {
+            return None;
+        }
+        // 偶数除数先移掉 2 的幂；剩下的要小于 2³²
+        let tz = d.trailing_zeros();
+        let dd = d >> tz;
+        if dd >= 1 << 32 {
+            return None;
+        }
+        // 最大的块宽 W（> 16，跳过 31：不够放进位）使 2ᵂ mod dd = 1；其次 2ᵂ mod dd = dd − 1（交替加减，W ≠ 32）
+        let (mut best, mut alt) = (0, 0);
+        for w in (17..=32u32).rev() {
+            if w == 31 {
+                continue;
+            }
+            let m = (1u64 << w) % dd;
+            if m == 1 {
+                best = w;
+                break;
+            }
+            if w != 32 && m == dd - 1 {
+                alt = w;
+            }
+        }
+        let alternate = best == 0;
+        if alternate {
+            if alt == 0 {
+                return None;
+            }
+            best = alt;
+        }
+        let (mut ll, mut lh) = (x[0], x[1]);
+        // 移出去的低位是余数的一部分
+        let (mut part_l, mut part_h) = (R::ZERO, R::ZERO);
+        if tz > 0 && op != BinOp::UDiv {
+            match tz {
+                t if t < 32 => part_l = self.and_mask(ll, t),
+                32 => part_l = ll,
+                t => {
+                    part_l = ll;
+                    part_h = self.and_mask(lh, t - 32);
+                }
+            }
+        }
+        let sum = if best == 32 {
+            (ll, lh) = self.shr_pair(ll, lh, tz);
+            let s = self.rr(IOp::Add, ll, lh);
+            let c = self.rr(IOp::Sltu, s, ll);
+            self.rr(IOp::Add, s, c)
+        } else {
+            let mut sum = R::ZERO;
+            let mut i = 0;
+            while i < 64 - tz {
+                let shift = i + tz;
+                let mut chunk = match shift {
+                    0 => ll,
+                    s if s >= 32 => self.imm0(IOp::Srli, lh, (s - 32).cast_signed()),
+                    s => self.fshr(ll, lh, s),
+                };
+                if i + best < 64 - tz {
+                    chunk = self.and_mask(chunk, best);
+                }
+                sum = if sum == R::ZERO && i == 0 {
+                    chunk
+                } else if alternate && (i / best) % 2 == 1 {
+                    self.rr(IOp::Sub, sum, chunk)
+                } else {
+                    self.rr(IOp::Add, sum, chunk)
+                };
+                i += best;
+            }
+            if alternate {
+                // 和可能是负的：加 (2ᵂ + 1)（dd 的倍数），4 块时加两倍
+                let chunks = (64 - tz).div_ceil(best);
+                let mut adjust = (1u32 << best) | 1;
+                if chunks == 4 {
+                    adjust <<= 1;
+                }
+                let k = self.li(adjust.cast_signed());
+                sum = self.rr(IOp::Add, sum, k);
+            }
+            sum
+        };
+        let rem_l = self.div_by_const(BinOp::URem, sum, (dd as u32).cast_signed(), 32)?;
+        if op == BinOp::UDiv {
+            if best != 32 {
+                (ll, lh) = self.shr_pair(ll, lh, tz);
+            }
+            let dividend = self.wide_sub(&[ll, lh], &[rem_l, R::ZERO]);
+            // dd 是奇数：模 2⁶⁴ 的乘法逆元（牛顿迭代，每轮正确位数翻倍）
+            let mut inv = dd;
+            for _ in 0..5 {
+                inv = inv.wrapping_mul(2u64.wrapping_sub(dd.wrapping_mul(inv)));
+            }
+            let k = [self.li(inv as u32 as i32), self.li((inv >> 32) as u32 as i32)];
+            return self.wide_mul(&dividend, &k).ok();
+        }
+        // 余数左移回去、拼上移出去的低位
+        let (rem_l, rem_h) = match tz {
+            0 => (rem_l, R::ZERO),
+            t if t < 32 => {
+                let h = self.ri(IOp::Srli, rem_l, (32 - t).cast_signed());
+                let l = self.ri(IOp::Slli, rem_l, t.cast_signed());
+                (self.rr(IOp::Or, l, part_l), h)
+            }
+            32 => (part_l, rem_l),
+            t => {
+                let h = self.ri(IOp::Slli, rem_l, (t - 32).cast_signed());
+                (part_l, self.rr(IOp::Or, h, part_h))
+            }
+        };
+        Some(vec![rem_l, rem_h])
+    }
+
+    /// `x` 的低 `k` 位（1 ≤ k < 32）。
+    fn and_mask(&mut self, x: R, k: u32) -> R {
+        let m = ((1u64 << k) - 1) as u32 as i32;
+        if (-2048..2048).contains(&m) {
+            self.ri(IOp::Andi, x, m)
+        } else {
+            let km = self.li(m);
+            self.rr(IOp::And, x, km)
+        }
+    }
+
+    /// `hi:lo` 右移 `s` 位（0 < s < 32）后的低字。
+    fn fshr(&mut self, lo: R, hi: R, s: u32) -> R {
+        let l = self.ri(IOp::Srli, lo, s.cast_signed());
+        let h = self.ri(IOp::Slli, hi, (32 - s).cast_signed());
+        self.rr(IOp::Or, l, h)
+    }
+
+    /// `hi:lo` 逻辑右移 `s` 位（0 ≤ s < 64）。
+    fn shr_pair(&mut self, lo: R, hi: R, s: u32) -> (R, R) {
+        match s {
+            0 => (lo, hi),
+            s if s < 32 => (self.fshr(lo, hi, s), self.ri(IOp::Srli, hi, s.cast_signed())),
+            32 => (hi, R::ZERO),
+            s => (self.ri(IOp::Srli, hi, (s - 32).cast_signed()), R::ZERO),
         }
     }
 }
