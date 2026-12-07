@@ -51,6 +51,11 @@ impl Known {
         -2048 <= k && k < 2048
     }
 
+    /// 已知是常数就给出值（`zero` 是 0）。
+    pub fn constant(&self, r: R) -> Option<i32> {
+        self.value(r)
+    }
+
     fn value(&self, r: R) -> Option<i32> {
         match r {
             R::P(0) => Some(0),

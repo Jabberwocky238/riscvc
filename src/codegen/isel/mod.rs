@@ -26,7 +26,7 @@ mod wide;
 use super::abi::{Assign, Loc, Part};
 use super::mir::{Base, MBlock, MInst, MOp, R, Rule};
 use super::Error;
-use crate::ir::{Block as IBlock, CastOp, Const, Function, IPred, Inst, Intr, Kind, Module, Op, Target, Ty, Types, ValId};
+use crate::ir::{BinOp, Block as IBlock, CastOp, Const, Function, IPred, Inst, Intr, Kind, Module, Op, Target, Ty, Types, ValId};
 use crate::feature::{Double, Float, M, Zmmul};
 use crate::isa::{Opcode, Rm, Rv32i as IOp};
 use crate::regalloc::{Block, RegClass, VReg};
@@ -79,6 +79,9 @@ pub struct Isel<'m> {
     allocas: HashMap<ValId, u32>,
     /// 常数偏移的地址（静态 alloca / 全局 / 寄存器 + 偏移）：用成值时才算出来。
     derived: HashMap<ValId, (Base, i64)>,
+    /// i32 的 `x + 常数` / `x − 常数` ⇒ （x, 常数）：GEP 的下标是它就把常数乘步长并进偏移（[`Self::gep`]，同 DAGCombiner
+    /// 的 `(shl (add x, c1), c2) → (add (shl x, c2), c1 << c2)` 再并进访存的立即数）。
+    adds: HashMap<ValId, (ValId, i64)>,
     frame: Vec<FrameObj>,
     /// IR 块 ⇒ 机器块。
     bmap: Vec<usize>,
@@ -126,6 +129,7 @@ impl<'m> Isel<'m> {
             consts: HashMap::new(),
             allocas: HashMap::new(),
             derived: HashMap::new(),
+            adds: HashMap::new(),
             frame: Vec::new(),
             bmap: (0..n).collect(),
             groups: vec![Vec::new(); n],
@@ -247,6 +251,19 @@ impl<'m> Isel<'m> {
                 _ => None,
             })
             .collect();
+        for inst in order.iter().flat_map(|&b| &self.f.blocks[b].insts) {
+            if let (Op::Bin(op @ (BinOp::Add | BinOp::Sub), a, b), Some(r)) = (&inst.op, inst.result)
+                && self.types().bits(self.ty(r)) == Some(32)
+            {
+                let k = |v: &ValId| ints.get(v).map(|&k| i64::from(k));
+                match (op, k(a), k(b)) {
+                    (BinOp::Add, None, Some(c)) => self.adds.insert(r, (*a, c)),
+                    (BinOp::Add, Some(c), None) => self.adds.insert(r, (*b, c)),
+                    (BinOp::Sub, None, Some(c)) => self.adds.insert(r, (*a, -c)),
+                    _ => None,
+                };
+            }
+        }
         let mut tests: HashMap<ValId, u32> = HashMap::new();
         for inst in order.iter().flat_map(|&b| &self.f.blocks[b].insts) {
             match (&inst.op, inst.result) {

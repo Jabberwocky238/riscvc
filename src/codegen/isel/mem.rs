@@ -375,9 +375,14 @@ impl Isel<'_> {
             };
             match idx {
                 Index::Const(i) => off += i * i64::try_from(stride).unwrap_or(0),
-                Index::Dyn(v) => match self.const_i32(*v) {
-                    Some(c) => off += i64::from(c) * i64::try_from(stride).unwrap_or(0),
-                    None => terms.push((*v, stride)),
+                Index::Dyn(v) => match (self.const_i32(*v), self.adds.get(v).copied()) {
+                    (Some(c), _) => off += i64::from(c) * i64::try_from(stride).unwrap_or(0),
+                    // `x + c` 的下标（i32，按 2³² 取模恒等）：c 乘步长并进偏移，下标用 x
+                    (None, Some((x, c))) => {
+                        off += c * i64::try_from(stride).unwrap_or(0);
+                        terms.push((x, stride));
+                    }
+                    (None, None) => terms.push((*v, stride)),
                 },
             }
             t = next;

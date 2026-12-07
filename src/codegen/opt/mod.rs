@@ -4,6 +4,7 @@
 //! dom       支配树（分析）
 //! fold      化简：已知常数下一条指令等于什么（常量折叠、恒等式、换立即数形式、乘 2 的幂 ⇒ 移位、addi 链）
 //! cse       沿支配树走一遍：先化简、再找同样的纯指令（同 LLVM 的 EarlyCSE）
+//! phi       平凡的块参数：各边同一个值 / 同一个常数 ⇒ 换掉、删参数
 //! licm      循环不变量外提（同 MachineLICM，看寄存器压力）
 //! dce       删没人用的纯指令
 //! tail      尾调用：`call f; ret` ⇒ `tail f`
@@ -17,6 +18,7 @@ mod dce;
 mod dom;
 mod fold;
 mod licm;
+mod phi;
 mod tail;
 
 use super::isel::Selected;
@@ -88,10 +90,17 @@ impl Selected {
     /// ⭐ 指令选择之后、寄存器分配之前的全部 pass。
     pub fn optimize(&mut self) {
         let mut p = Pipeline { blocks: &mut self.blocks, vregs: self.vregs, rename: Rename::default(), known: Known::default() };
+        // 化简与删平凡块参数交替（删了参数，常数 / 顶替者要再化简一遍才传到用处）
+        let mut pending = false;
         for _ in 0..ROUNDS {
-            if !p.cse(&DomTree::from(&*p.blocks)) {
+            let changed = p.cse(&DomTree::from(&*p.blocks));
+            pending = p.trivial_params();
+            if !changed && !pending {
                 break;
             }
+        }
+        if pending {
+            p.cse(&DomTree::from(&*p.blocks));
         }
         // 外提之后同一前置头块里可能有重复的 `lla` / `li`：块内再 CSE 一遍
         if p.licm(&DomTree::from(&*p.blocks)) {
