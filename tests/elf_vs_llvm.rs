@@ -31,7 +31,8 @@ struct Side {
 
 impl Side {
     /// 链上 `extra`，跑 main：（停机方式, 返回了就是 a0、停在桩 / 陷入就是所在的函数）与执行的指令条数；没有 main 回 None。
-    fn run(&self, extra: &[(String, Vec<u8>)], elf: impl FnOnce(&[(String, Vec<u8>)]) -> Vec<u8>) -> Option<((Stop, String), u64)> {
+    /// `profile`：Some(标签) 就逐条跑、按函数统计执行条数打出来（`RISCVC_PROFILE=<程序>` 时）。
+    fn run(&self, extra: &[(String, Vec<u8>)], elf: impl FnOnce(&[(String, Vec<u8>)]) -> Vec<u8>, profile: Option<&str>) -> Option<((Stop, String), u64)> {
         let mut objs = self.objs.clone();
         objs.extend_from_slice(extra);
         let elf = elf(&objs);
@@ -42,7 +43,40 @@ impl Side {
         cpu.x[2] = STACK;
         cpu.x[10] = 0;
         cpu.x[11] = 0;
-        let stop = cpu.run(main, RET, STEPS);
+        let stop = match profile {
+            None => cpu.run(main, RET, STEPS),
+            Some(label) => {
+                let mut hits = std::collections::HashMap::<u32, u64>::new();
+                cpu.pc = main;
+                cpu.x[1] = RET;
+                let mut stop = Stop::Returned;
+                while cpu.pc != RET {
+                    *hits.entry(cpu.pc).or_default() += 1;
+                    if cpu.steps >= STEPS {
+                        stop = Stop::Limit;
+                        break;
+                    }
+                    if let Err(e) = cpu.step() {
+                        stop = e;
+                        break;
+                    }
+                }
+                let mut syms: Vec<(u64, String)> = file.symbols().filter(|s| s.kind() == object::SymbolKind::Text && s.name().is_ok_and(|n| !n.starts_with(".L"))).map(|s| (s.address(), String::from(s.name().unwrap()))).collect();
+                syms.sort();
+                let mut per = std::collections::BTreeMap::<&str, u64>::new();
+                for (&pc, &n) in &hits {
+                    let i = syms.partition_point(|(a, _)| *a <= u64::from(pc));
+                    *per.entry(if i == 0 { "?" } else { &syms[i - 1].1 }).or_default() += n;
+                }
+                let mut per: Vec<_> = per.into_iter().collect();
+                per.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
+                eprintln!("== {label}：{} 条", cpu.steps);
+                for (f, n) in per.iter().take(15) {
+                    eprintln!("  {n:>10}  {f}");
+                }
+                stop
+            }
+        };
         let detail = match stop {
             Stop::Returned => format!("{:#x}", cpu.x[10]),
             _ => file.symbols().filter(|s| s.address() <= u64::from(cpu.pc) && s.is_global()).max_by_key(|s| s.address()).map_or_else(String::new, |s| String::from(s.name().unwrap())),
@@ -86,6 +120,7 @@ fn llc_obj(llvm: &llvm::Llvm, ll: &Path, out: &Path, target: &Target<'static>) -
 }
 
 /// 产物速度：两边都正常返回的程序，riscvc 与 llc 执行的指令条数之比（几何平均、总和、最慢的几个）。
+/// `RISCVC_SPEED_DUMP=<文件>` 时另把每个程序的条数写进去。
 fn report_speed(name: &str, speed: &[(String, u64, u64)]) {
     if speed.is_empty() {
         return;
@@ -94,6 +129,11 @@ fn report_speed(name: &str, speed: &[(String, u64, u64)]) {
     let geo = (speed.iter().map(|s| ratio(s).ln()).sum::<f64>() / speed.len() as f64).exp();
     let (ours, theirs): (u64, u64) = speed.iter().fold((0, 0), |(x, y), (_, a, b)| (x + a, y + b));
     eprintln!("{name} 产物速度（指令条数 riscvc / llc）：几何平均 {geo:.3}，总计 {ours} / {theirs} = {:.3}，{} 个程序", ours as f64 / theirs.max(1) as f64, speed.len());
+    // RISCVC_SPEED_DUMP=<文件>：每个程序一行（程序 riscvc llc），改动前后对比用
+    if let Some(path) = std::env::var_os("RISCVC_SPEED_DUMP") {
+        let text: String = speed.iter().map(|(p, a, b)| format!("{p} {a} {b}\n")).collect();
+        std::fs::write(path, text).unwrap();
+    }
     let mut worst: Vec<&(String, u64, u64)> = speed.iter().collect();
     worst.sort_by(|a, b| ratio(b).total_cmp(&ratio(a)));
     for s in worst.iter().take(12) {
@@ -181,11 +221,12 @@ fn level(name: &str, target: &Target<'static>, dirs: &[(&str, bool)], map: bool)
         let all = ours.objs.iter().chain(&theirs.objs).map(|(_, b)| b.as_slice());
         let stub = missing(all.chain([obj.as_slice(), theirs_obj.1.as_slice()]), target);
         let dir_k = tmp.join(format!("lld{k}"));
-        let (expect, theirs_steps) = theirs.run(&[theirs_obj.clone(), stub.clone()], |o| lld(&dir_k, o)).expect("有 main");
+        let prof = std::env::var("RISCVC_PROFILE").is_ok_and(|p| p == stem);
+        let (expect, theirs_steps) = theirs.run(&[theirs_obj.clone(), stub.clone()], |o| lld(&dir_k, o), prof.then_some("llc")).expect("有 main");
         let broken = (*selfcheck && expect != (Stop::Returned, String::from("0x0"))).then(|| format!("{stem} {expect:?}"));
         // 扩展的程序（programs-<扩展>）不调库函数：llc 那边都没正常返回（停在桩上）⇒ 两边一致也不算数
         assert!(!dir.starts_with("programs-") || expect.0 == Stop::Returned, "{stem}：llc 那边没有返回（{expect:?}）");
-        let (got, our_steps) = ours.run(&[(String::from("test.o"), obj), stub], ld).expect("llvm 那边有 main");
+        let (got, our_steps) = ours.run(&[(String::from("test.o"), obj), stub], ld, prof.then_some("riscvc")).expect("llvm 那边有 main");
         let speed = (got == expect && got.0 == Stop::Returned).then(|| (String::from(stem), our_steps, theirs_steps));
         Verdict::Ran((got != expect).then(|| format!("{stem}: riscvc {got:?} ≠ llvm {expect:?}")), broken, speed)
     });

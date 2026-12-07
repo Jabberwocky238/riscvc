@@ -234,7 +234,7 @@ impl Isel<'_> {
     }
 
     /// 33 位以上的 ctlz / cttz / ctpop：逐字算，「更高（低）的字全是 0」才累加下一字 ⇒ 结果只在低字。
-    fn wide_count(&mut self, i: &Intr, x: &[R], w: u32) -> Vec<R> {
+    pub(super) fn wide_count(&mut self, i: &Intr, x: &[R], w: u32) -> Vec<R> {
         let n = x.len();
         let top = Self::top_bits(w);
         let r = match i {

@@ -299,29 +299,68 @@ impl Isel<'_> {
 
     // ---- 除法 --------------------------------------------------------------------------------
 
-    /// 无符号的商与余数（逐位恢复除法，32n 轮）：
+    /// 无符号的商与余数，同 LLVM `generateUnsignedDivisionCode`（IntegerDivision.cpp，ExpandLargeDivRem 用的）：
+    /// 先按前导零只跑 `sr + 1` 轮（`sr = clz(y) − clz(x)`），余数就是出循环时的 `r`（同 compiler-rt `__udivmodti4`）。
     /// ```text
-    /// 本块：            ⇒ 循环(q = x, r = 0, k = 32n)
-    /// 循环(q, r, k)：[r:q] 左移一位；够减（r ≥ y）就 r −= y、q 的最低位记 1；k −= 1  ⇒ k ≠ 0 ? 循环 : 出口(q, r)
+    /// 本块：  y = 0 或 x = 0 或 sr > N−1 ⇒ 出口(0, x)；sr = N−1（y = 1）⇒ 出口(x, 0)；否则 ⇒ 预备
+    /// 预备：  q = x << (N−1−sr)，r = x >> (sr+1) ⇒ 循环(0, sr+1, r, q)
+    /// 循环(c, k, r, q)：t = r<<1 | q 的顶位；q = q<<1 | c；m = (y−1 − t) 的符号；c = m & 1；r = t − (y & m)；k −= 1
+    ///         ⇒ k ≠ 0 ? 循环 : 出口(q<<1 | c, r)
     /// ```
     fn wide_udivrem(&mut self, x: &[R], y: &[R]) -> (Vec<R>, Vec<R>) {
         let n = x.len();
+        let bits = i32::try_from(32 * n).unwrap_or(0);
         let virt = |s: &mut Self, rs: &[R]| rs.iter().map(|&r| s.virt(r)).collect::<Vec<VReg>>();
         let fresh = |s: &mut Self, k: usize| (0..k).map(|_| s.xr()).collect::<Vec<R>>();
         let vregs = |rs: &[R]| rs.iter().map(|r| if let R::V(v) = r { *v } else { unreachable!("块参数是虚拟寄存器") }).collect::<Vec<VReg>>();
-        let (head, done) = (self.new_block(), self.new_block());
-        let (state, out) = (fresh(self, 2 * n + 1), fresh(self, 2 * n));
-        self.blocks[head].params = vregs(&state);
+        let (early, pre, head, done) = (self.new_block(), self.new_block(), self.new_block(), self.new_block());
+        let out = fresh(self, 2 * n);
         self.blocks[done].params = vregs(&out);
-        let k0 = self.li(i32::try_from(32 * n).unwrap_or(0));
-        let mut init = x.to_vec();
-        init.extend(vec![R::ZERO; n]);
-        init.push(k0);
+        // 特殊情形
+        let zero = vec![R::ZERO; n];
+        let dy = self.wide_diff(y, &zero);
+        let dx = self.wide_diff(x, &zero);
+        let zy = self.ri(IOp::Sltiu, dy, 1);
+        let zx = self.ri(IOp::Sltiu, dx, 1);
+        let ret0 = self.rr(IOp::Or, zy, zx);
+        let cy = self.wide_clz(y);
+        let cx = self.wide_clz(x);
+        let sr = self.rr(IOp::Sub, cy, cx);
+        let last = self.li(bits - 1);
+        let big = self.rr(IOp::Sltu, last, sr);
+        let ret0 = self.rr(IOp::Or, ret0, big);
+        let d = self.rr(IOp::Xor, sr, last);
+        let is_div = self.ri(IOp::Sltiu, d, 1);
+        let early_ret = self.rr(IOp::Or, ret0, is_div);
+        self.branch(IOp::Bne, early_ret, R::ZERO, early, pre);
+        // 出口(ret0 ? (0, x) : (x, 0))
+        self.cur = early;
+        let m = self.rr(IOp::Sub, R::ZERO, ret0);
+        let nm = self.ri(IOp::Addi, ret0, -1);
+        let mut qr: Vec<R> = x.iter().map(|&v| self.rr(IOp::And, v, nm)).collect();
+        qr.extend(x.iter().map(|&v| self.rr(IOp::And, v, m)).collect::<Vec<R>>());
+        let args = virt(self, &qr);
+        self.jump(done, args);
+        // 预备
+        self.cur = pre;
+        let sr1 = self.ri(IOp::Addi, sr, 1);
+        let inv = self.rr(IOp::Sub, last, sr);
+        let q0 = self.wide_shift_var(BinOp::Shl, x, inv);
+        let r0 = self.wide_shift_var(BinOp::LShr, x, sr1);
+        let mut one = zero.clone();
+        one[0] = self.li(1);
+        let ym1 = self.wide_sub(y, &one);
+        let mut init = vec![R::ZERO, sr1];
+        init.extend(r0);
+        init.extend(q0);
+        let state = fresh(self, 2 * n + 2);
+        self.blocks[head].params = vregs(&state);
         let args = virt(self, &init);
         self.jump(head, args);
+        // 循环
         self.cur = head;
-        let (q, r, k) = (&state[..n], &state[n..2 * n], state[2 * n]);
-        // [r:q] <<= 1：每字左移一位、并入下一个低字的最高位
+        let (c, k, r, q) = (state[0], state[1], &state[2..2 + n], &state[2 + n..]);
+        // v <<= 1：每字左移一位、并入下一个低字的最高位（最低字并入 low）
         let shl1 = |s: &mut Self, v: &[R], low: R| -> Vec<R> {
             (0..v.len())
                 .map(|i| {
@@ -331,32 +370,46 @@ impl Isel<'_> {
                 })
                 .collect()
         };
-        let carry = self.ri(IOp::Srli, q[n - 1], 31);
-        // 余数左移挤出的最高位：是 1 ⇒ 真值 ≥ 2³²ⁿ > y，一定够减（减法按 2³²ⁿ 取模照样对）
-        let out_bit = self.ri(IOp::Srli, r[n - 1], 31);
-        let mut q2 = shl1(self, q, R::ZERO);
-        let r2 = shl1(self, r, carry);
-        let lt = self.wide_lt(false, &r2, y);
-        let ge = self.ri(IOp::Xori, lt, 1);
-        let ge = self.rr(IOp::Or, ge, out_bit);
-        let m = self.rr(IOp::Sub, R::ZERO, ge);
+        let top = self.ri(IOp::Srli, q[n - 1], 31);
+        let t = shl1(self, r, top);
+        let q1 = shl1(self, q, c);
+        let diff = self.wide_sub(&ym1, &t);
+        let m = self.ri(IOp::Srai, diff[n - 1], 31);
+        let c1 = self.ri(IOp::Andi, m, 1);
         let ym: Vec<R> = y.iter().map(|&v| if v == R::ZERO { R::ZERO } else { self.rr(IOp::And, v, m) }).collect();
-        let r3 = self.wide_sub(&r2, &ym);
-        q2[0] = self.rr(IOp::Or, q2[0], ge);
-        let k2 = self.ri(IOp::Addi, k, -1);
-        let (to_done, to_loop) = (self.new_block(), self.new_block());
-        self.branch(IOp::Beq, k2, R::ZERO, to_done, to_loop);
-        let mut next = q2.clone();
-        next.extend(r3.iter().copied());
-        let qr = virt(self, &next);
-        self.cur = to_done;
-        self.jump(done, qr.clone());
-        next.push(k2);
-        let looped = virt(self, &next);
-        self.cur = to_loop;
-        self.jump(head, looped);
+        let r1 = self.wide_sub(&t, &ym);
+        let k1 = self.ri(IOp::Addi, k, -1);
+        let (exit, again) = (self.new_block(), self.new_block());
+        self.branch(IOp::Beq, k1, R::ZERO, exit, again);
+        self.cur = again;
+        let mut next = vec![c1, k1];
+        next.extend(r1.iter().copied());
+        next.extend(q1.iter().copied());
+        let args = virt(self, &next);
+        self.jump(head, args);
+        self.cur = exit;
+        let mut qr = shl1(self, &q1, c1);
+        qr.extend(r1);
+        let args = virt(self, &qr);
+        self.jump(done, args);
         self.cur = done;
         (out[..n].to_vec(), out[n..].to_vec())
+    }
+
+    /// 前导零个数（全 0 ⇒ 32n）。
+    fn wide_clz(&mut self, x: &[R]) -> R {
+        let w = u32::try_from(32 * x.len()).unwrap_or(0);
+        self.wide_count(&crate::ir::Intr::Ctlz, x, w)[0]
+    }
+
+    /// 变量移位：i64 无分支（[`Self::shift64_var`]），更宽的经栈（[`Self::wide_shift_mem`]）。
+    fn wide_shift_var(&mut self, op: BinOp, x: &[R], s: R) -> Vec<R> {
+        if x.len() == 2 {
+            let (lo, hi) = self.shift64_var(op, x[0], x[1], s);
+            vec![lo, hi]
+        } else {
+            self.wide_shift_mem(op, x, s)
+        }
     }
 
     /// i64 以上的除 / 余：有符号的先取绝对值（`x`、`y` 已 [`Self::sext_top`]），商的符号是两边符号之异或、余数的随被除数。
@@ -411,12 +464,7 @@ impl Isel<'_> {
                 Some(c) => self.wide_shift_const(op, &x, c.cast_unsigned() % (32 * u32::try_from(n).unwrap_or(1))),
                 None => {
                     let s = self.low(b)?;
-                    if n == 2 {
-                        let (lo, hi) = self.shift64_var(op, x[0], x[1], s);
-                        vec![lo, hi]
-                    } else {
-                        self.wide_shift_mem(op, &x, s)
-                    }
+                    self.wide_shift_var(op, &x, s)
                 }
             },
             BinOp::UDiv | BinOp::SDiv | BinOp::URem | BinOp::SRem => {

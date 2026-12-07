@@ -5,6 +5,9 @@ use super::MBlock;
 pub struct DomTree {
     kids: Box<[usize]>,
     starts: Box<[usize]>,
+    /// 支配树上的先序 / 后序编号（走不到的块是 `usize::MAX`）：`a` 支配 `b` ⇔ `b` 的区间套在 `a` 的里面。
+    pre: Box<[usize]>,
+    post: Box<[usize]>,
 }
 
 impl DomTree {
@@ -12,6 +15,12 @@ impl DomTree {
     #[must_use]
     pub fn children(&self, b: usize) -> &[usize] {
         &self.kids[self.starts[b]..self.starts[b + 1]]
+    }
+
+    /// `a` 支配 `b`（含 `a == b`；走不到的块谁也不支配、也不被支配）。
+    #[must_use]
+    pub fn dominates(&self, a: usize, b: usize) -> bool {
+        self.pre[a] != usize::MAX && self.pre[b] != usize::MAX && self.pre[a] <= self.pre[b] && self.post[b] <= self.post[a]
     }
 
     /// 逆后序（显式栈）。
@@ -99,6 +108,23 @@ impl From<&[MBlock]> for DomTree {
                 fill[d] += 1;
             }
         }
-        Self { kids: kids.into(), starts: starts.into() }
+        // 先序 / 后序编号（显式栈）
+        let (mut pre, mut post) = (vec![usize::MAX; n], vec![usize::MAX; n]);
+        let (mut tick, mut stack) = (0, vec![(0usize, 0usize)]);
+        pre[0] = 0;
+        while let Some((b, k)) = stack.last_mut() {
+            let b = *b;
+            if let Some(&c) = kids[starts[b]..starts[b + 1]].get(*k) {
+                *k += 1;
+                tick += 1;
+                pre[c] = tick;
+                stack.push((c, 0));
+            } else {
+                tick += 1;
+                post[b] = tick;
+                stack.pop();
+            }
+        }
+        Self { kids: kids.into(), starts: starts.into(), pre: pre.into(), post: post.into() }
     }
 }

@@ -10,6 +10,12 @@
 //!   ⇒ 把 `op` 的目的直接写成 `rd`，删掉 `mv`；
 //! * **乙 删死拷贝**：`mv rd, rs` 而 `rd` 此后不再被读 ⇒ 直接删。
 //!
+//! 外加一条跨块的（甲乙之后做，做完再甲乙一遍）：
+//!
+//! * **丙 删多余拷贝**：走到 `mv rd, rs` 时 `rd` 与 `rs` 已经相等（从入口来的每条路上都相等：前向「可用拷贝」
+//!   数据流，前驱取交、写谁就忘掉谁的相等关系、屏障全忘）⇒ 直接删。regalloc2 在循环回边上为跨循环活着的值
+//!   拆出的那类 `mv`（每轮把同一个值再拷一遍）就是这样：头块各前驱都已拷过、循环里谁也没改。
+//!
 //! ⚠ 乙踩过一个坑，值得记住：[`shape`] 里**间接调用（`jalr ra, rs`）的实参寄存器**
 //! 一度被放进「写」而不是「读」，于是 `jalr` 不是读 a0–a7 而是杀掉它们，
 //! `mv a0, …` 看着就成了死的。⛔ 这是「把活的当成死的」那一侧，必错。
@@ -144,6 +150,59 @@ fn copy_of(i: &PInst) -> Option<(Reg, Reg)> {
     }
 }
 
+/// 物理寄存器之间已知的相等关系：`0[r]` 是已知与 `r` 相等的寄存器（对称、不含自己）。
+#[derive(Clone, PartialEq, Eq)]
+struct Equal([Set; 64]);
+
+impl Equal {
+    /// 取交（汇合点：每条路上都相等才算）。
+    fn meet(&mut self, o: &Self) {
+        for (a, b) in self.0.iter_mut().zip(&o.0) {
+            *a &= b;
+        }
+    }
+
+    /// 忘掉 `r` 参与的全部相等关系。
+    fn kill(&mut self, r: Reg) {
+        let mut g = self.0[usize::from(r)];
+        while g != 0 {
+            let k = g.trailing_zeros() as usize;
+            g &= g - 1;
+            self.0[k] &= !bit(r);
+        }
+        self.0[usize::from(r)] = 0;
+    }
+
+    /// 走过一条指令。
+    fn step(&mut self, i: &PInst, clob: Set) {
+        if let Some((rd, rs)) = copy_of(i) {
+            if rd == rs {
+                return;
+            }
+            self.kill(rd);
+            let g = self.0[usize::from(rs)] | bit(rs);
+            let mut m = g;
+            while m != 0 {
+                let k = m.trailing_zeros() as usize;
+                m &= m - 1;
+                self.0[k] |= bit(rd);
+            }
+            self.0[usize::from(rd)] = g;
+            return;
+        }
+        match eff(i, clob) {
+            None => self.0 = [0; 64],
+            Some((_, mut w)) => {
+                while w != 0 {
+                    let r = w.trailing_zeros() as Reg;
+                    w &= w - 1;
+                    self.kill(r);
+                }
+            }
+        }
+    }
+}
+
 /// 块末之后还活着的（终结符按 ABI 给）。⛔ 宁可多算活。
 fn exit_live(t: &Term) -> Set {
     let fixed = mask([1u8, 2, 3, 4].map(xr)); // ra sp gp tp
@@ -200,9 +259,74 @@ impl PFunc {
 
     /// ⭐ 分配后的拷贝消除；返回删掉的条数。
     pub(super) fn propagate_copies(&mut self) -> usize {
+        // 先甲乙：丙删掉的拷贝会让源寄存器多活一段，甲（目的前移）就可能做不成了；丙删完再甲乙一遍
         let clob = Self::clobbered();
+        let mut dropped = self.local_copies(clob);
+        let redundant = self.redundant_copies(clob);
+        if redundant > 0 {
+            dropped += redundant + self.local_copies(clob);
+        }
+        dropped
+    }
+
+    /// 甲、乙（块内）。
+    fn local_copies(&mut self, clob: Set) -> usize {
         let live_out = self.live_out(clob);
         (0..self.blocks.len()).map(|b| self.block_copies(b, live_out[b], clob)).sum()
+    }
+
+    /// 丙：删多余拷贝（见模块说明）。返回删掉的条数。
+    fn redundant_copies(&mut self, clob: Set) -> usize {
+        let n = self.blocks.len();
+        let Some(&entry) = self.layout.first() else { return 0 };
+        let mut preds = vec![Vec::new(); n];
+        for (b, blk) in self.blocks.iter().enumerate() {
+            for s in blk.term.targets() {
+                preds[s].push(b);
+            }
+        }
+        // 各块出口的相等关系；没算过的是「全相等」（取交的单位元）
+        let top = Equal([!0; 64]);
+        let mut out = vec![top.clone(); n];
+        let entry_in = |b: usize, out: &[Equal]| -> Equal {
+            if b == entry {
+                return Equal([0; 64]);
+            }
+            preds[b].iter().fold(top.clone(), |mut acc, &p| {
+                acc.meet(&out[p]);
+                acc
+            })
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &b in &self.layout {
+                let mut eq = entry_in(b, &out);
+                for i in &self.blocks[b].insts {
+                    eq.step(i, clob);
+                }
+                if eq != out[b] {
+                    out[b] = eq;
+                    changed = true;
+                }
+            }
+        }
+        let mut dropped = 0;
+        for &b in &self.layout.clone() {
+            let mut eq = entry_in(b, &out);
+            let before = self.blocks[b].insts.len();
+            self.blocks[b].insts.retain(|i| {
+                if let Some((rd, rs)) = copy_of(i)
+                    && eq.0[usize::from(rd)] & bit(rs) != 0
+                {
+                    return false;
+                }
+                eq.step(i, clob);
+                true
+            });
+            dropped += before - self.blocks[b].insts.len();
+        }
+        dropped
     }
 
     fn block_copies(&mut self, b: usize, live_out: Set, clob: Set) -> usize {

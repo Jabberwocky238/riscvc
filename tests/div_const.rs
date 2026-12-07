@@ -193,3 +193,96 @@ fn i64_unsigned_division_by_constants_matches_arithmetic() {
     eprintln!("{} 个函数、{n} 次调用，{} 次不对", cases.len(), bad.len());
     assert!(bad.is_empty());
 }
+
+/// i64 以上的变量除 / 余（`wide_udivrem` 按前导零只跑 `sr + 1` 轮）：65 / 96 / 112 / 128 位，四种除法，
+/// 被除数、除数取各种量级（含 1、相等、除数更大），与 u128 / i128 的算术比。函数签名 `(ptr a, ptr b, ptr out)`：
+/// 读 i128、截成 iW 运算、再扩回 i128 写出。
+#[test]
+fn wide_division_matches_arithmetic() {
+    let widths = [65u32, 96, 112, 128];
+    let ops = ["udiv", "urem", "sdiv", "srem"];
+    let mut src = String::new();
+    let mut cases = Vec::new();
+    for &w in &widths {
+        for op in ops {
+            let name = format!("{op}_i{w}");
+            let ext = if op.starts_with('s') { "sext" } else { "zext" };
+            let (narrow, widen) = if w == 128 {
+                (String::from("  %x = \"llvm.bitcast\"(%x0) : (i128) -> i128\n  %y = \"llvm.bitcast\"(%y0) : (i128) -> i128\n"), String::from("  %r = \"llvm.bitcast\"(%q) : (i128) -> i128\n"))
+            } else {
+                (
+                    format!("  %x = \"llvm.trunc\"(%x0) : (i128) -> i{w}\n  %y = \"llvm.trunc\"(%y0) : (i128) -> i{w}\n"),
+                    format!("  %r = \"llvm.{ext}\"(%q) : (i{w}) -> i128\n"),
+                )
+            };
+            let _ = write!(
+                src,
+                "\"llvm.func\"() <{{function_type = !llvm.func<void (ptr, ptr, ptr)>, linkage = #llvm.linkage<external>, sym_name = \"{name}\"}}> ({{\n^bb0(%a: !llvm.ptr, %b: !llvm.ptr, %o: !llvm.ptr):\n  %x0 = \"llvm.load\"(%a) <{{ordering = 0 : i64}}> : (!llvm.ptr) -> i128\n  %y0 = \"llvm.load\"(%b) <{{ordering = 0 : i64}}> : (!llvm.ptr) -> i128\n{narrow}  %q = \"llvm.{op}\"(%x, %y) : (i{w}, i{w}) -> i{w}\n{widen}  \"llvm.store\"(%r, %o) <{{ordering = 0 : i64}}> : (i128, !llvm.ptr) -> ()\n  \"llvm.return\"() : () -> ()\n}}) : () -> ()\n"
+            );
+            cases.push((name, op, w));
+        }
+    }
+    let module = riscvc::ir::Module::try_from(src.as_str()).expect("解析");
+    let asm = module.compile().expect("代码生成");
+    let obj = riscvc::asm::Assembler::new().assemble(&asm).expect("汇编");
+    let elf = riscvc::link::Linker::link(riscvc::link::Options { script: Some(String::from(SCRIPT)), ..Default::default() }, &[("div.o", obj.as_slice())]).expect("链接");
+    let file = object::File::parse(elf.as_slice()).unwrap();
+    let addr = |n: &str| file.symbols().find(|s| s.name() == Ok(n)).map(|s| u32::try_from(s.address()).unwrap()).unwrap();
+    let mut cpu = Cpu::default();
+    cpu.load(&elf).unwrap();
+    let mut vals: Vec<u128> = vec![0, 1, 2, 3, 7, 10, u128::from(u32::MAX), u128::from(u64::MAX), 1 << 64, (1 << 64) + 1, u128::MAX, u128::MAX - 1, 1 << 127, (1 << 127) - 1];
+    let mut s = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        s
+    };
+    for _ in 0..36 {
+        let v = u128::from(next()) | u128::from(next()) << 64;
+        vals.push(v);
+        vals.push(v >> (next() % 128));
+        vals.push(v.wrapping_neg() >> (next() % 128));
+    }
+    let (pa, pb, po) = (0x7000_0000u32, 0x7000_0010u32, 0x7000_0020u32);
+    let (mut bad, mut n) = (Vec::new(), 0);
+    for (name, op, w) in &cases {
+        let at = addr(name);
+        let mask = if *w == 128 { u128::MAX } else { (1u128 << w) - 1 };
+        let sext = |v: u128| -> i128 { ((v & mask) << (128 - w)).cast_signed() >> (128 - w) };
+        for &x in &vals {
+            for &y in &vals {
+                let (ux, uy) = (x & mask, y & mask);
+                let (sx, sy) = (sext(x), sext(y));
+                if uy == 0 || (op.starts_with('s') && sy == -1 && sx == sext(1 << (w - 1))) {
+                    continue;
+                }
+                let expect = match *op {
+                    "udiv" => ux / uy,
+                    "urem" => ux % uy,
+                    "sdiv" => sext((sx / sy).cast_unsigned()).cast_unsigned(),
+                    _ => sext((sx % sy).cast_unsigned()).cast_unsigned(),
+                };
+                cpu.mem.write(pa, &x.to_le_bytes());
+                cpu.mem.write(pb, &y.to_le_bytes());
+                cpu.x[2] = STACK;
+                cpu.x[10] = pa;
+                cpu.x[11] = pb;
+                cpu.x[12] = po;
+                assert_eq!(cpu.run(at, RET, 100_000), Stop::Returned, "{name}({x:#x}, {y:#x}) 没返回");
+                n += 1;
+                let mut out = [0u8; 16];
+                cpu.mem.read(po, &mut out);
+                let got = u128::from_le_bytes(out);
+                if got != expect {
+                    bad.push(format!("{name}({x:#x}, {y:#x}) = {got:#x}，应当是 {expect:#x}"));
+                }
+            }
+        }
+    }
+    for b in bad.iter().take(20) {
+        eprintln!("✗ {b}");
+    }
+    eprintln!("{} 个函数、{n} 次调用，{} 次不对", cases.len(), bad.len());
+    assert!(bad.is_empty());
+}
