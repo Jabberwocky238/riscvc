@@ -8,7 +8,8 @@
 //!
 //! * **甲 目的前移**：`op … → rs` 之后跟着 `mv rd, rs`，且 `rs` 此后不再被读
 //!   ⇒ 把 `op` 的目的直接写成 `rd`，删掉 `mv`；
-//! * **乙 删死拷贝**：`mv rd, rs` 而 `rd` 此后不再被读 ⇒ 直接删。
+//! * **乙 前推**：`mv rd, rs` 之后读 `rd` 的都在 `rd` / `rs` 被改写之前（同 MachineCopyPropagation 的前推）
+//!   ⇒ 这些读改成读 `rs`，删掉 `mv`（`rd` 此后根本不读就是删死拷贝）。
 //!
 //! 外加一条跨块的（甲乙之后做，做完再甲乙一遍）：
 //!
@@ -338,7 +339,7 @@ impl PFunc {
                 drop.push(i);
                 continue;
             }
-            if !self.read_after(b, i, rd, live_out, clob) && self.forward(b, i, rd, rs, clob) {
+            if self.forward(b, i, rd, rs, live_out, clob) {
                 drop.push(i);
             }
         }
@@ -362,18 +363,22 @@ impl PFunc {
     }
 
     /// 乙：把 `(i, end)` 里读 `rd` 的改读 `rs`。⭐ 先全部查通再动手，⛔ 不留半改的状态。
-    fn forward(&mut self, b: usize, i: usize, rd: Reg, rs: Reg, clob: Set) -> bool {
+    fn forward(&mut self, b: usize, i: usize, rd: Reg, rs: Reg, live_out: Set, clob: Set) -> bool {
         let n = self.blocks[b].insts.len();
         let mut end = n;
         for k in i + 1..n {
             let Some((_, w)) = eff(&self.blocks[b].insts[k], clob) else { return false };
             if w & (bit(rs) | bit(rd)) != 0 {
                 end = k + usize::from(w & bit(rd) != 0 && w & bit(rs) == 0);
+                // `rs` 先被改写：`rd` 此后（含第 k 条）还要读的话，拷贝删不得
+                if w & bit(rs) != 0 && self.read_after(b, k - 1, rd, live_out, clob) {
+                    return false;
+                }
                 break;
             }
         }
-        // 块末还读 `rd`，而中途没人重写它 ⇒ 改不掉
-        if end == n && term_reads(&self.blocks[b].term) & bit(rd) != 0 {
+        // 块末还读 `rd`（终结指令读、或活出块），而中途没人重写它 ⇒ 改不掉
+        if end == n && (term_reads(&self.blocks[b].term) | live_out) & bit(rd) != 0 {
             return false;
         }
         let mut todo: Vec<usize> = Vec::new();

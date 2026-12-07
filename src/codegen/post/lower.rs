@@ -67,7 +67,14 @@ impl<'a> Lower<'a> {
                 }
             }
         }
-        PFunc { id: self.id, blocks: self.blocks, layout: self.layout, tables: self.sel.tables.clone() }
+        let epilogue = usize::from(self.frame.fp)
+            + self.frame.saves.len()
+            + match self.frame.size {
+                0 => 0,
+                k if Self::fits(k) => 1,
+                _ => 2,
+            };
+        PFunc { id: self.id, blocks: self.blocks, layout: self.layout, tables: self.sel.tables.clone(), epilogue }
     }
 
     // ---- 出指令 -------------------------------------------------------------------------

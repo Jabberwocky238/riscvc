@@ -518,6 +518,58 @@ impl Isel<'_> {
         })
     }
 
+    /// 33..=64 位大小比较的条件跳转（同 LLVM 对 RV32 上 i64 `br_cc` 的展开：高字相等比低字（无符号）、否则比高字）：
+    /// ```text
+    /// 本块：bne 高a, 高b ⇒ 高 : 低
+    /// 低：  b<无符号> 低a, 低b ⇒ t : f
+    /// 高：  b<有/无符号> 高a, 高b ⇒ t : f
+    /// ```
+    /// 有符号地和 0 比（`< 0` / `>= 0`）只看高字的符号：一条 `blt` / `bge`。
+    /// 每条出边各接一个只 `j` 的中转块：`t` / `f` 有两个前驱，⛔ 不能让带两个后继的块直接连过去（关键边）。
+    pub(super) fn wide_cond_br(&mut self, p: IPred, a: ValId, b: ValId, t: usize, f: usize) -> Result<(), Error> {
+        let w = self.types().bits(self.ty(a)).unwrap_or(64);
+        let signed = Self::signed(p);
+        let (x, y) = (self.get(a)?, self.get(b)?);
+        let (x, y) = if signed { (self.sext_top(x, w), self.sext_top(y, w)) } else { (x, y) };
+        // 成立 ⇔ `lhs <op> rhs`（op ∈ {lt, ge}）：gt / le 交换两边
+        let (lt, swap) = match p {
+            IPred::Slt | IPred::Ult => (true, false),
+            IPred::Sge | IPred::Uge => (false, false),
+            IPred::Sgt | IPred::Ugt => (true, true),
+            _ => (false, true),
+        };
+        let (l, r) = if swap { (y, x) } else { (x, y) };
+        let hi_op = match (lt, signed) {
+            (true, true) => IOp::Blt,
+            (true, false) => IOp::Bltu,
+            (false, true) => IOp::Bge,
+            (false, false) => IOp::Bgeu,
+        };
+        let lo_op = if lt { IOp::Bltu } else { IOp::Bgeu };
+        let to = |s: &mut Self, dst: usize| {
+            let from = s.cur;
+            let e = s.new_block();
+            s.cur = e;
+            s.jump(dst, Vec::new());
+            s.cur = from;
+            e
+        };
+        if signed && r.iter().all(|&v| v == R::ZERO) {
+            let (tb, fb) = (to(self, t), to(self, f));
+            self.branch(hi_op, l[1], R::ZERO, tb, fb);
+            return Ok(());
+        }
+        let (lo, hi) = (self.new_block(), self.new_block());
+        self.branch(IOp::Bne, l[1], r[1], hi, lo);
+        self.cur = lo;
+        let (tb, fb) = (to(self, t), to(self, f));
+        self.branch(lo_op, l[0], r[0], tb, fb);
+        self.cur = hi;
+        let (tb, fb) = (to(self, t), to(self, f));
+        self.branch(hi_op, l[1], r[1], tb, fb);
+        Ok(())
+    }
+
     // ---- 64 位（两半）的便捷形式：溢出检测、饱和运算、原子循环用 -----------------------------------
 
     pub(super) fn add64(&mut self, (al, ah): (R, R), (bl, bh): (R, R)) -> (R, R) {

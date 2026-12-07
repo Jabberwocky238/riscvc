@@ -2,7 +2,9 @@
 //!
 //! * 空块（没有指令、只有 `j`）穿过去：跳到它的直接跳到它的目标；
 //! * 两边同一个目标的条件跳转 ⇒ 无条件跳转；
-//! * 从入口走不到的块删出布局。
+//! * 从入口走不到的块删出布局；
+//! * 尾复制返回块（同 LLVM TailDuplication，`tail-dup-size` = 2）：无条件跳到「≤ 2 条 + 收尾 + `ret` / 尾调用」
+//!   的块 ⇒ 把这几条连同返回抄过来，省一条 `j`（LLVM 在插收尾之前复制，等于收尾也跟着复制）。
 //!
 //! 寄存器分配要求没有关键边，切出来的中转块分配之后大多是空的：这一步把它们收掉。
 use super::{PFunc, Term};
@@ -22,6 +24,22 @@ impl PFunc {
             }
         }
         b
+    }
+
+    /// 尾复制返回块（见模块说明）。
+    pub(super) fn duplicate_returns(&mut self) {
+        /// 收尾之外最多抄几条（LLVM `tail-dup-size` 的缺省）。
+        const DUP: usize = 2;
+        for p in 0..self.blocks.len() {
+            let Term::Jump(b) = self.blocks[p].term else { continue };
+            let tb = &self.blocks[b];
+            if b == p || !matches!(tb.term, Term::Ret | Term::Tail(_)) || tb.insts.len() > DUP + self.epilogue {
+                continue;
+            }
+            let (insts, term) = (tb.insts.clone(), tb.term.clone());
+            self.blocks[p].insts.extend(insts);
+            self.blocks[p].term = term;
+        }
     }
 
     pub(super) fn fold_branches(&mut self) {

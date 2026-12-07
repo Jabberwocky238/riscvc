@@ -92,6 +92,8 @@ pub struct Isel<'m> {
     uses: Vec<u32>,
     /// 本块条件跳转 / select 的条件里的整数比较：用处直接出 `bxx`（另有用处的照样算出来）。
     fused: HashMap<ValId, (IPred, ValId, ValId)>,
+    /// 本块条件跳转的条件是 33..=64 位的大小比较 ⇒ 先比高字再比低字的两级分支（[`Self::wide_cond_br`]）。
+    fused_wide: HashMap<ValId, (IPred, ValId, ValId)>,
     /// ≤ 32 位的 ctpop 结果 ⇒（实参, 只拿去和常数比 ⇒ 不用算）：比较改成位运算（[`Self::pop_test`]）。
     pops: HashMap<ValId, (ValId, bool)>,
     /// F 扩展上 float 的取整（floor 一类）⇒（实参, 舍入模式, 只拿去转成 ≤ 32 位整数 ⇒ 不用算）：转换并成一条带舍入模式的 fcvt。
@@ -131,6 +133,7 @@ impl<'m> Isel<'m> {
             preds: vec![0; n],
             uses: vec![0; f.vals.len()],
             fused: HashMap::new(),
+            fused_wide: HashMap::new(),
             pops: HashMap::new(),
             rounds: HashMap::new(),
             out_args: 0,
@@ -209,10 +212,28 @@ impl<'m> Isel<'m> {
                 for inst in &blk.insts {
                     if inst.result == Some(c)
                         && let Op::ICmp(p, a, b) = inst.op
-                        && self.types().bits(self.ty(a)).is_none_or(|w| w <= 32)
                     {
-                        self.fused.insert(c, (p, a, b));
+                        match self.types().bits(self.ty(a)) {
+                            None => {
+                                self.fused.insert(c, (p, a, b));
+                            }
+                            Some(w) if w <= 32 => {
+                                self.fused.insert(c, (p, a, b));
+                            }
+                            Some(w) if w <= 64 && !matches!(p, IPred::Eq | IPred::Ne) => {
+                                self.fused_wide.insert(c, (p, a, b));
+                            }
+                            _ => {}
+                        }
                     }
+                }
+            }
+        }
+        // 宽比较只给条件跳转用（select 照常算出 0 / 1）
+        for blk in &self.f.blocks {
+            for i in &blk.insts {
+                if let Op::Select(c, ..) = i.op {
+                    self.fused_wide.remove(&c);
                 }
             }
         }
@@ -602,7 +623,7 @@ impl<'m> Isel<'m> {
             }
             Op::ICmp(p, a, b) => {
                 // 只给分支用 ⇒ 不用算出来
-                if r.is_some_and(|r| self.fused.contains_key(&r) && self.uses[r.0 as usize] == 1) {
+                if r.is_some_and(|r| (self.fused.contains_key(&r) || self.fused_wide.contains_key(&r)) && self.uses[r.0 as usize] == 1) {
                     return Ok(());
                 }
                 let x = self.icmp(*p, *a, *b)?;
@@ -740,6 +761,11 @@ impl<'m> Isel<'m> {
     }
 
     fn cond_br(&mut self, c: ValId, t: &Target, f: &Target) -> Result<(), Error> {
+        if let Some((p, x, y)) = self.fused_wide.get(&c).copied() {
+            let tb = self.edge(t)?;
+            let fb = self.edge(f)?;
+            return self.wide_cond_br(p, x, y, tb, fb);
+        }
         // 实参要在本块里重建（中转块在后面才出），先把出边建好
         let (op, a, b) = match self.fused.get(&c).copied() {
             Some((p, x, y)) => self.compare_branch(p, x, y)?,

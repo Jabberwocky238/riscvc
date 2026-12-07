@@ -99,6 +99,8 @@ pub struct PFunc {
     pub layout: Vec<usize>,
     /// 跳转表：第 n 张表是 `.LJTI{id}_{n}`，逐项一个块号（印在函数体之后的 `.rodata`）。
     pub tables: Vec<Vec<usize>>,
+    /// 一份收尾（恢复寄存器、退栈）的指令条数：返回块里的这几条不算进尾复制的预算（[`branch`]）。
+    pub epilogue: usize,
 }
 
 impl PFunc {
@@ -110,6 +112,7 @@ impl PFunc {
         f.fold_branches();
         f.propagate_copies();
         f.near_constants();
+        f.duplicate_returns();
         f.fold_branches();
         f.place();
         f.relax();
