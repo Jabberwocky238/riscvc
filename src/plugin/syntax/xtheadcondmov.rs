@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("xtheadcondmov")]
 struct XtheadcondmovDialect;
@@ -19,14 +19,20 @@ impl Syntax for crate::feature::xthead::condmov::XTheadCondMov {
 }
 
 /// `th.mveqz`
-#[mlir::op("xtheadcondmov.th.mveqz", generic_only)]
+#[mlir::op(
+    "xtheadcondmov.th.mveqz",
+    generic_only
+)]
 struct ThMveqzOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.mvnez`
-#[mlir::op("xtheadcondmov.th.mvnez", generic_only)]
+#[mlir::op(
+    "xtheadcondmov.th.mvnez",
+    generic_only
+)]
 struct ThMvnezOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

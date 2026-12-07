@@ -4,17 +4,17 @@ use riscvc::ir::{BinOp, Error, Op};
 use riscvc::plugin::{Dialect, Lowering, Registry};
 use riscvc::sim::{Cpu, Stop};
 
-/// `demo` 方言的语法：mlirformat 只收注册了的 op，每个 op 一个结构体（只有通用形式）。
+/// `demo` 方言的语法：mliruno::format 只收注册了的 op，每个 op 一个结构体（只有通用形式）。
 mod syntax {
-    use mlircontext::{Type, ValueId};
-    use mlirformat::mlir;
+    use mliruno::context::{Type, ValueId};
+    use mliruno::format::mlir;
 
     #[mlir::dialect("demo")]
     pub struct DemoDialect;
 
     impl DemoDialect {
         pub fn all() -> Self {
-            use mlirformat::Dialect as _;
+            use mliruno::format::Dialect as _;
             let mut d = Self::default();
             d.register_op::<MacOp>();
             d.register_op::<DivRemOp>();
@@ -25,7 +25,10 @@ mod syntax {
     }
 
     /// `demo.mac a, b, c` = a × b + c
-    #[mlir::op("demo.mac", generic_only)]
+    #[mlir::op(
+        "demo.mac",
+        generic_only
+    )]
     pub struct MacOp {
         pub a: ValueId,
         pub b: ValueId,
@@ -34,7 +37,10 @@ mod syntax {
     }
 
     /// `demo.divrem a, b` = 商、余数
-    #[mlir::op("demo.divrem", generic_only)]
+    #[mlir::op(
+        "demo.divrem",
+        generic_only
+    )]
     pub struct DivRemOp {
         pub a: ValueId,
         pub b: ValueId,
@@ -43,7 +49,10 @@ mod syntax {
     }
 
     /// `demo.twice a, b`（选指令交给模块）
-    #[mlir::op("demo.twice", generic_only)]
+    #[mlir::op(
+        "demo.twice",
+        generic_only
+    )]
     pub struct TwiceOp {
         pub a: ValueId,
         pub b: ValueId,
@@ -51,7 +60,10 @@ mod syntax {
     }
 
     /// `demo.pin a`（模块钉死寄存器）
-    #[mlir::op("demo.pin", generic_only)]
+    #[mlir::op(
+        "demo.pin",
+        generic_only
+    )]
     pub struct PinOp {
         pub a: ValueId,
         pub r: Type<'static>,
@@ -65,7 +77,7 @@ impl Dialect for Demo {
         "demo"
     }
 
-    fn register(&self, d: &mut mlirformat::Dialects) {
+    fn register(&self, d: &mut mliruno::format::Dialects) {
         d.add(syntax::DemoDialect::all());
     }
 
@@ -256,7 +268,7 @@ impl Dialect for Twd {
         "demo"
     }
 
-    fn register(&self, d: &mut mlirformat::Dialects) {
+    fn register(&self, d: &mut mliruno::format::Dialects) {
         d.add(syntax::DemoDialect::all());
     }
 
@@ -380,7 +392,7 @@ fn a_module_can_pin_its_own_registers() {
         fn namespace(&self) -> &str {
             "demo"
         }
-        fn register(&self, d: &mut mlirformat::Dialects) {
+        fn register(&self, d: &mut mliruno::format::Dialects) {
             d.add(syntax::DemoDialect::all());
         }
         fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error> {
@@ -463,7 +475,7 @@ fn the_host_can_reserve_registers() {
     eprintln!("不独占时用到 {hit:?}，独占后都不见了");
 }
 
-/// `Registry::import`：mlirformat 的 SsaCfg 直接进来（⛔ 经文本），与同一份文本经 `parse` 编出的汇编逐字相同；
+/// `Registry::import`：mliruno::format 的 SsaCfg 直接进来（⛔ 经文本），与同一份文本经 `parse` 编出的汇编逐字相同；
 /// 高层方言（`func` / `arith`）在同一份 IR 上原地下降。
 #[test]
 fn import_from_ssacfg_matches_parse() {
@@ -479,10 +491,10 @@ fn import_from_ssacfg_matches_parse() {
     reg.dialect(&Demo);
     let parsed = reg.parse(src).unwrap();
     let dialects = reg.syntax();
-    let mut ctx = mlircontext::Context::new();
+    let mut ctx = mliruno::context::Context::new();
     dialects.declare_traits(&mut ctx);
-    let mut ssa = dialects.parse(&ctx, src, &moremath::ThreadSingle).unwrap();
-    let imported = reg.import(mlirpass::PassCx::new(&ctx, &dialects), &mut ssa).unwrap();
+    let mut ssa = dialects.parse(&ctx, src, &mliruno::moremath::ThreadSingle).unwrap();
+    let imported = reg.import(mliruno::pass::PassCx::new(&ctx, &dialects), &mut ssa).unwrap();
     assert_eq!(imported.compile().unwrap(), parsed.compile().unwrap());
     assert_eq!(run(&imported, &[2, 3, 4]), (2 + 3) * 3 + 4);
 }

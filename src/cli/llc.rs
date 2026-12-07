@@ -1,4 +1,4 @@
-//! `riscvc llc`：MLIR（`llvm` 方言，通用形式；有高层方言的先经 mlirpass 下降）⇒ 汇编 `.s` 或目标文件 `.o`。
+//! `riscvc llc`：MLIR（`llvm` 方言，通用形式；有高层方言的先经 mliruno::pass 下降）⇒ 汇编 `.s` 或目标文件 `.o`。
 //!
 //! ⭐ 并行（`-j`）：两层，都在这里（代码生成本身是串行的 `Module::compile`）。
 //! ```text
@@ -10,7 +10,7 @@
 use super::Each;
 use crate::ir::{Block, Module, Ty};
 use crate::plugin::Registry;
-use moremath::{Executor, ThreadMulti};
+use mliruno::moremath::{Executor, ThreadMulti};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -32,7 +32,7 @@ pub struct Llc {
     /// 代码生成前在内部 IR 上跑的 pass（按给的次序，可重复）。给了就整条取代缺省的那串。
     #[arg(long = "pass")]
     passes: Vec<String>,
-    /// 高层方言（func / arith / scf / memref …）下降成 llvm 方言的 mlirpass 流水线（缺省 `plugin::LOWERING`）。
+    /// 高层方言（func / arith / scf / memref …）下降成 llvm 方言的 mliruno::pass 流水线（缺省 `plugin::LOWERING`）。
     #[arg(long)]
     lowering: Option<String>,
     /// ⛔ 不跑中端 pass（`llc` 本身不优化，要逐条对着它看代码时用这个）。

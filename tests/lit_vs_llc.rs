@@ -158,8 +158,8 @@ fn llvm_tests() {
     // panic 由 catch_unwind 记成失败，⛔ 不刷屏
     let hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    // 各份并行：moremath 的 ThreadMulti，每个工作线程取下一份
-    let results: Vec<(usize, Fails)> = moremath::Executor::execute(&moremath::ThreadMulti::default(), cases.iter().map(|c| move || c.run()).collect());
+    // 各份并行：mliruno::moremath 的 ThreadMulti，每个工作线程取下一份
+    let results: Vec<(usize, Fails)> = mliruno::moremath::Executor::execute(&mliruno::moremath::ThreadMulti::default(), cases.iter().map(|c| move || c.run()).collect());
     std::panic::set_hook(hook);
     let runs: usize = results.iter().map(|(n, _)| n).sum();
     let fails: Fails = results.into_iter().flat_map(|(_, f)| f).collect();

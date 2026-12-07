@@ -63,12 +63,12 @@ fn write(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     std::fs::write(path, bytes).map_err(|e| format!("{}：{e}", path.display()))
 }
 
-/// ⭐ 对每一项并行做 `f`，结果按原次序：交给 moremath 的执行器（`-j` 的那个 `ThreadMulti`，解析 / pass 也用它），
+/// ⭐ 对每一项并行做 `f`，结果按原次序：交给 mliruno::moremath 的执行器（`-j` 的那个 `ThreadMulti`，解析 / pass 也用它），
 /// 每个工作线程取下一项（大小不一的任务也配得平）。
-trait Each: moremath::Executor {
+trait Each: mliruno::moremath::Executor {
     fn each<'t, T: Sync, R: Send + 't>(&self, items: &'t [T], f: &'t (impl Fn(&T) -> R + Sync)) -> Vec<R> {
         self.execute(items.iter().map(|item| move || f(item)).collect())
     }
 }
 
-impl<X: moremath::Executor> Each for X {}
+impl<X: mliruno::moremath::Executor> Each for X {}

@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("xtheadsync")]
 struct XtheadsyncDialect;
@@ -22,35 +22,50 @@ impl Syntax for crate::feature::xthead::sync::XTheadSync {
 }
 
 /// `th.sfence.vmas`
-#[mlir::op("xtheadsync.th.sfence.vmas", generic_only)]
+#[mlir::op(
+    "xtheadsync.th.sfence.vmas",
+    generic_only
+)]
 struct ThSfenceVmasOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.sync`
-#[mlir::op("xtheadsync.th.sync", generic_only)]
+#[mlir::op(
+    "xtheadsync.th.sync",
+    generic_only
+)]
 struct ThSyncOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.sync.s`
-#[mlir::op("xtheadsync.th.sync.s", generic_only)]
+#[mlir::op(
+    "xtheadsync.th.sync.s",
+    generic_only
+)]
 struct ThSyncSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.sync.i`
-#[mlir::op("xtheadsync.th.sync.i", generic_only)]
+#[mlir::op(
+    "xtheadsync.th.sync.i",
+    generic_only
+)]
 struct ThSyncIOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.sync.is`
-#[mlir::op("xtheadsync.th.sync.is", generic_only)]
+#[mlir::op(
+    "xtheadsync.th.sync.is",
+    generic_only
+)]
 struct ThSyncIsOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

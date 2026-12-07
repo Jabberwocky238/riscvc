@@ -1,4 +1,4 @@
-//! 代码生成的输入：从 MLIR `llvm` 方言（mlirformat 读入的 SsaCfg）转来的内部 IR。
+//! 代码生成的输入：从 MLIR `llvm` 方言（mliruno::format 读入的 SsaCfg）转来的内部 IR。
 //!
 //! 形状贴着 MLIR：块带参数（⛔ 没有 phi，前驱在跳转处传实参）、常量是一条 op、
 //! 所有操作数都是 SSA 值（`ValId`，函数内下标，类型在 `Function::vals`）。
@@ -17,17 +17,17 @@ pub enum Error {
     Op { op: String, why: String },
 }
 
-impl From<mlirformat::ParseError> for Error {
-    /// mlirformat 读 MLIR 文字报的错。
-    fn from(e: mlirformat::ParseError) -> Self {
+impl From<mliruno::format::ParseError> for Error {
+    /// mliruno::format 读 MLIR 文字报的错。
+    fn from(e: mliruno::format::ParseError) -> Self {
         Self::Parse(e.to_string())
     }
 }
 
-impl From<mlirpass::PassError> for Error {
-    /// mlirpass 的 pass 流水线报的错。
-    fn from(e: mlirpass::PassError) -> Self {
-        Self::Parse(format!("mlirpass：{e}"))
+impl From<mliruno::pass::PassError> for Error {
+    /// mliruno::pass 的 pass 流水线报的错。
+    fn from(e: mliruno::pass::PassError) -> Self {
+        Self::Parse(format!("mliruno::pass：{e}"))
     }
 }
 

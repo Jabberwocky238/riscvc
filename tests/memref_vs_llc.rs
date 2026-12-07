@@ -1,5 +1,5 @@
 //! memref 的端到端对拍（`tests/fixtures/memref/*.mlir`：无秩 memref、地址空间、`llvm.emit_c_interface`）：
-//! 同一份高层方言，riscvc 按 [`riscvc::plugin::LOWERING`] 经 mlirpass 下降、编成 RV32；对照是 mlir-opt 跑同一条
+//! 同一份高层方言，riscvc 按 [`riscvc::plugin::LOWERING`] 经 mliruno::pass 下降、编成 RV32；对照是 mlir-opt 跑同一条
 //! 流水线、`mlir-translate --mlir-to-llvmir`、llc（riscv32，+m,+f,+zicsr，ilp32f）。两边链成镜像，在解释器里按
 //! 函数对拍（[`llvm::call`]：标量签名的全局函数，含 C 包装函数）。
 //!

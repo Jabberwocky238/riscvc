@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("zicsr")]
 struct ZicsrDialect;
@@ -29,84 +29,120 @@ impl Syntax for crate::feature::Zicsr {
 }
 
 /// `csrrw`
-#[mlir::op("zicsr.csrrw", generic_only)]
+#[mlir::op(
+    "zicsr.csrrw",
+    generic_only
+)]
 struct CsrrwOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `csrrs`
-#[mlir::op("zicsr.csrrs", generic_only)]
+#[mlir::op(
+    "zicsr.csrrs",
+    generic_only
+)]
 struct CsrrsOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `csrrc`
-#[mlir::op("zicsr.csrrc", generic_only)]
+#[mlir::op(
+    "zicsr.csrrc",
+    generic_only
+)]
 struct CsrrcOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `csrrwi`
-#[mlir::op("zicsr.csrrwi", generic_only)]
+#[mlir::op(
+    "zicsr.csrrwi",
+    generic_only
+)]
 struct CsrrwiOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `csrrsi`
-#[mlir::op("zicsr.csrrsi", generic_only)]
+#[mlir::op(
+    "zicsr.csrrsi",
+    generic_only
+)]
 struct CsrrsiOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `csrrci`
-#[mlir::op("zicsr.csrrci", generic_only)]
+#[mlir::op(
+    "zicsr.csrrci",
+    generic_only
+)]
 struct CsrrciOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `rdcycle`（伪指令）
-#[mlir::op("zicsr.rdcycle", generic_only)]
+#[mlir::op(
+    "zicsr.rdcycle",
+    generic_only
+)]
 struct RdcycleOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `rdtime`（伪指令）
-#[mlir::op("zicsr.rdtime", generic_only)]
+#[mlir::op(
+    "zicsr.rdtime",
+    generic_only
+)]
 struct RdtimeOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `rdinstret`（伪指令）
-#[mlir::op("zicsr.rdinstret", generic_only)]
+#[mlir::op(
+    "zicsr.rdinstret",
+    generic_only
+)]
 struct RdinstretOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `rdcycleh`（伪指令）
-#[mlir::op("zicsr.rdcycleh", generic_only)]
+#[mlir::op(
+    "zicsr.rdcycleh",
+    generic_only
+)]
 struct RdcyclehOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `rdtimeh`（伪指令）
-#[mlir::op("zicsr.rdtimeh", generic_only)]
+#[mlir::op(
+    "zicsr.rdtimeh",
+    generic_only
+)]
 struct RdtimehOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `rdinstreth`（伪指令）
-#[mlir::op("zicsr.rdinstreth", generic_only)]
+#[mlir::op(
+    "zicsr.rdinstreth",
+    generic_only
+)]
 struct RdinstrethOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

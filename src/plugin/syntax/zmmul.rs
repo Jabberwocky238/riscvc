@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("zmmul")]
 struct ZmmulDialect;
@@ -21,28 +21,40 @@ impl Syntax for crate::feature::Zmmul {
 }
 
 /// `mul`
-#[mlir::op("zmmul.mul", generic_only)]
+#[mlir::op(
+    "zmmul.mul",
+    generic_only
+)]
 struct MulOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `mulh`
-#[mlir::op("zmmul.mulh", generic_only)]
+#[mlir::op(
+    "zmmul.mulh",
+    generic_only
+)]
 struct MulhOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `mulhsu`
-#[mlir::op("zmmul.mulhsu", generic_only)]
+#[mlir::op(
+    "zmmul.mulhsu",
+    generic_only
+)]
 struct MulhsuOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `mulhu`
-#[mlir::op("zmmul.mulhu", generic_only)]
+#[mlir::op(
+    "zmmul.mulhu",
+    generic_only
+)]
 struct MulhuOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("m")]
 struct MDialect;
@@ -21,28 +21,40 @@ impl Syntax for crate::feature::M {
 }
 
 /// `div`
-#[mlir::op("m.div", generic_only)]
+#[mlir::op(
+    "m.div",
+    generic_only
+)]
 struct DivOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `divu`
-#[mlir::op("m.divu", generic_only)]
+#[mlir::op(
+    "m.divu",
+    generic_only
+)]
 struct DivuOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `rem`
-#[mlir::op("m.rem", generic_only)]
+#[mlir::op(
+    "m.rem",
+    generic_only
+)]
 struct RemOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `remu`
-#[mlir::op("m.remu", generic_only)]
+#[mlir::op(
+    "m.remu",
+    generic_only
+)]
 struct RemuOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

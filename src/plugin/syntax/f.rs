@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("f")]
 struct FDialect;
@@ -51,238 +51,340 @@ impl Syntax for crate::feature::Float {
 }
 
 /// `flw`
-#[mlir::op("f.flw", generic_only)]
+#[mlir::op(
+    "f.flw",
+    generic_only
+)]
 struct FlwOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsw`
-#[mlir::op("f.fsw", generic_only)]
+#[mlir::op(
+    "f.fsw",
+    generic_only
+)]
 struct FswOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fmadd.s`
-#[mlir::op("f.fmadd.s", generic_only)]
+#[mlir::op(
+    "f.fmadd.s",
+    generic_only
+)]
 struct FmaddSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fmsub.s`
-#[mlir::op("f.fmsub.s", generic_only)]
+#[mlir::op(
+    "f.fmsub.s",
+    generic_only
+)]
 struct FmsubSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fnmsub.s`
-#[mlir::op("f.fnmsub.s", generic_only)]
+#[mlir::op(
+    "f.fnmsub.s",
+    generic_only
+)]
 struct FnmsubSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fnmadd.s`
-#[mlir::op("f.fnmadd.s", generic_only)]
+#[mlir::op(
+    "f.fnmadd.s",
+    generic_only
+)]
 struct FnmaddSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fadd.s`
-#[mlir::op("f.fadd.s", generic_only)]
+#[mlir::op(
+    "f.fadd.s",
+    generic_only
+)]
 struct FaddSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsub.s`
-#[mlir::op("f.fsub.s", generic_only)]
+#[mlir::op(
+    "f.fsub.s",
+    generic_only
+)]
 struct FsubSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fmul.s`
-#[mlir::op("f.fmul.s", generic_only)]
+#[mlir::op(
+    "f.fmul.s",
+    generic_only
+)]
 struct FmulSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fdiv.s`
-#[mlir::op("f.fdiv.s", generic_only)]
+#[mlir::op(
+    "f.fdiv.s",
+    generic_only
+)]
 struct FdivSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsqrt.s`
-#[mlir::op("f.fsqrt.s", generic_only)]
+#[mlir::op(
+    "f.fsqrt.s",
+    generic_only
+)]
 struct FsqrtSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsgnj.s`
-#[mlir::op("f.fsgnj.s", generic_only)]
+#[mlir::op(
+    "f.fsgnj.s",
+    generic_only
+)]
 struct FsgnjSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsgnjn.s`
-#[mlir::op("f.fsgnjn.s", generic_only)]
+#[mlir::op(
+    "f.fsgnjn.s",
+    generic_only
+)]
 struct FsgnjnSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsgnjx.s`
-#[mlir::op("f.fsgnjx.s", generic_only)]
+#[mlir::op(
+    "f.fsgnjx.s",
+    generic_only
+)]
 struct FsgnjxSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fmin.s`
-#[mlir::op("f.fmin.s", generic_only)]
+#[mlir::op(
+    "f.fmin.s",
+    generic_only
+)]
 struct FminSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fmax.s`
-#[mlir::op("f.fmax.s", generic_only)]
+#[mlir::op(
+    "f.fmax.s",
+    generic_only
+)]
 struct FmaxSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fcvt.w.s`
-#[mlir::op("f.fcvt.w.s", generic_only)]
+#[mlir::op(
+    "f.fcvt.w.s",
+    generic_only
+)]
 struct FcvtWSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fcvt.wu.s`
-#[mlir::op("f.fcvt.wu.s", generic_only)]
+#[mlir::op(
+    "f.fcvt.wu.s",
+    generic_only
+)]
 struct FcvtWuSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fmv.x.w`
-#[mlir::op("f.fmv.x.w", generic_only)]
+#[mlir::op(
+    "f.fmv.x.w",
+    generic_only
+)]
 struct FmvXWOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `feq.s`
-#[mlir::op("f.feq.s", generic_only)]
+#[mlir::op(
+    "f.feq.s",
+    generic_only
+)]
 struct FeqSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `flt.s`
-#[mlir::op("f.flt.s", generic_only)]
+#[mlir::op(
+    "f.flt.s",
+    generic_only
+)]
 struct FltSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fle.s`
-#[mlir::op("f.fle.s", generic_only)]
+#[mlir::op(
+    "f.fle.s",
+    generic_only
+)]
 struct FleSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fclass.s`
-#[mlir::op("f.fclass.s", generic_only)]
+#[mlir::op(
+    "f.fclass.s",
+    generic_only
+)]
 struct FclassSOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fcvt.s.w`
-#[mlir::op("f.fcvt.s.w", generic_only)]
+#[mlir::op(
+    "f.fcvt.s.w",
+    generic_only
+)]
 struct FcvtSWOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fcvt.s.wu`
-#[mlir::op("f.fcvt.s.wu", generic_only)]
+#[mlir::op(
+    "f.fcvt.s.wu",
+    generic_only
+)]
 struct FcvtSWuOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fmv.w.x`
-#[mlir::op("f.fmv.w.x", generic_only)]
+#[mlir::op(
+    "f.fmv.w.x",
+    generic_only
+)]
 struct FmvWXOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `frcsr`（伪指令）
-#[mlir::op("f.frcsr", generic_only)]
+#[mlir::op(
+    "f.frcsr",
+    generic_only
+)]
 struct FrcsrOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `frsr`（伪指令）
-#[mlir::op("f.frsr", generic_only)]
+#[mlir::op(
+    "f.frsr",
+    generic_only
+)]
 struct FrsrOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `frrm`（伪指令）
-#[mlir::op("f.frrm", generic_only)]
+#[mlir::op(
+    "f.frrm",
+    generic_only
+)]
 struct FrrmOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `frflags`（伪指令）
-#[mlir::op("f.frflags", generic_only)]
+#[mlir::op(
+    "f.frflags",
+    generic_only
+)]
 struct FrflagsOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fscsr`（伪指令）
-#[mlir::op("f.fscsr", generic_only)]
+#[mlir::op(
+    "f.fscsr",
+    generic_only
+)]
 struct FscsrOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fssr`（伪指令）
-#[mlir::op("f.fssr", generic_only)]
+#[mlir::op(
+    "f.fssr",
+    generic_only
+)]
 struct FssrOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsrm`（伪指令）
-#[mlir::op("f.fsrm", generic_only)]
+#[mlir::op(
+    "f.fsrm",
+    generic_only
+)]
 struct FsrmOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `fsflags`（伪指令）
-#[mlir::op("f.fsflags", generic_only)]
+#[mlir::op(
+    "f.fsflags",
+    generic_only
+)]
 struct FsflagsOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

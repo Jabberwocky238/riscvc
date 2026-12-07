@@ -1,6 +1,6 @@
 [package]
 name = "riscvc"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2024"
 description = "Pure-Rust RV32IMF toolchain: MLIR llvm dialect => RV32 codegen, GNU assembler, linker, objdump, simulator; dialect / pass plugins"
 license = "MIT AND Apache-2.0 WITH LLVM-exception"
@@ -17,7 +17,7 @@ exclude = ["tests/fixtures/", "tests/support/", "tools/", "target/"]
 default = ["std"]
 # ⭐ 两档：`std`（缺省）= 工具链本体（编译器、汇编器、链接器、反汇编、模拟器、命令行）；关掉（`default-features = false`）
 # = no_std 档，只剩 `riscvc::elf`：ELF32 小端 RISC-V 的读写模型，`no_std` + `alloc`，只依赖 thiserror。
-std = ["dep:riscvc-macros", "dep:clap", "dep:mlircontext", "dep:mlirformat", "dep:mlirpass", "dep:moremath", "dep:object", "dep:regalloc2", "dep:smallvec", "dep:xxhash-rust", "thiserror/std"]
+std = ["dep:riscvc-macros", "dep:clap", "dep:mliruno", "dep:object", "dep:regalloc2", "dep:smallvec", "dep:xxhash-rust", "thiserror/std"]
 # 目标扩展（M / F / C / XThead* …）⛔ 是 cargo feature：运行时的 `feature::Target`（一组 `ext::Module`）决定
 
 [lints.rust]
@@ -28,12 +28,8 @@ members = [".", "macros"]
 [dependencies]
 riscvc-macros = { path = "macros", version = "0.1.2", optional = true }
 clap = { version = "4.6.7", features = ["derive"], optional = true }
-# ⭐ mliruno：mlircontext（IR 数据）、mlirformat（方言与 MLIR 文字读写，SsaCfg）、mlirpass（高层方言 ⇒ llvm 方言的下降）
-mlircontext = { version = "=0.4.0", optional = true }
-mlirformat = { version = "=0.16.0", optional = true }
-mlirpass = { version = "=0.20.0", optional = true }
-# ⭐ 跑并行任务的执行器：解析、pass、命令行的 -j 共用同一个（ThreadMulti）
-moremath = { version = "=0.2.4", features = ["std"], optional = true }
+# ⭐ mliruno（聚合包，只依赖它一个）：context（IR 数据）、format（方言与 MLIR 文字读写，SsaCfg）、pass（下降）、moremath（执行器）
+mliruno = { version = "=0.3.1", optional = true }
 object = { version = "0.37", default-features = false, features = ["write_std", "read_core", "elf", "std"], optional = true }
 # 寄存器分配（Ion）。⚠ 钉死版本：分配结果决定出的每一条 mv，换版本 = 换代码生成的输出，要重新对拍
 regalloc2 = { version = "=0.15.2", optional = true }

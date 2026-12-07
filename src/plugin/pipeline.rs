@@ -1,9 +1,9 @@
-//! mlirpass 管线的文字写法（同 mlir-opt 的 `--pass-pipeline`）⇒ [`PassManager`]：
+//! mliruno::pass 管线的文字写法（同 mlir-opt 的 `--pass-pipeline`）⇒ [`PassManager`]：
 //! `builtin.module(lower-affine, func.func(canonicalize), finalize-memref-to-llvm{index-bitwidth=32})`。
 //!
 //! 元素是 `op名(子管线)`（嵌套：对这类直接子 op 并行）或 `pass名{k=v …}`；最外层的 `op名(..)` 是根锚点。
 
-use mlirpass::{
+use mliruno::pass::{
     AffineToScf, ArithToLlvm, Canonicalize, CfToLlvm, CommonSubexpressionElimination, DeadCodeElimination, ExpandStridedMetadata, FuncToLlvm, IndexToLlvm, LlvmTypes, MathToLibm, MathToLlvm,
     MemRefToLlvm, PassManager, ReconcileUnrealizedCasts, RegionSimplify, ScfToCf, UbToLlvm,
 };
@@ -136,6 +136,6 @@ fn add(pm: PassManager, name: &str, opts: &str) -> Result<PassManager, String> {
         "canonicalize" => pm.add(Canonicalize::new().region_simplify(region_simplify)),
         "cse" => pm.add(CommonSubexpressionElimination::new()),
         "dce" => pm.add(DeadCodeElimination::new()),
-        _ => return Err(format!("mlirpass 没有 pass `{name}`")),
+        _ => return Err(format!("mliruno::pass 没有 pass `{name}`")),
     })
 }

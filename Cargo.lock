@@ -191,9 +191,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mlircontext"
-version = "0.4.0"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab8e3cccc0dab5d7bb00056d8c09affe33181a2c363b45024d1bac9f20619f25"
+checksum = "237dcc8e8d43832471940ecde7c66586ee52d1b46c87a2a2f098a9cf524fe194"
 dependencies = [
  "moremath",
  "serde",
@@ -203,9 +203,9 @@ dependencies = [
 
 [[package]]
 name = "mlirformat"
-version = "0.16.0"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9f6547bf48cf6a55e60d834cba742465c546a87a45cfcef97020107e44df2f72"
+checksum = "4e1c5b7b2b336f1fdb36cf93f780a84281a3e284eaff2ab17cbf99bd42f42df7"
 dependencies = [
  "mlircontext",
  "mlirformat-macros",
@@ -215,9 +215,9 @@ dependencies = [
 
 [[package]]
 name = "mlirformat-macros"
-version = "0.16.0"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aaec956c1b8cc1a4f8b138632e383d50bced226aae510515f323fc81be76cbc5"
+checksum = "1b4c2891191534f8570c901b9815a4c42b9372c959e693ed0be287a69f8f15c9"
 dependencies = [
  "mlircontext",
  "proc-macro2",
@@ -227,12 +227,37 @@ dependencies = [
 
 [[package]]
 name = "mlirpass"
-version = "0.20.0"
+version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b51fdfff9a9aad5e85496967030e33258a2a39172b6b5dedcb0394525a086d8"
+checksum = "d46e70bb8e01279651aca8a5df2a571fd9aa07818992f4c83968ede5267e96d5"
 dependencies = [
  "mlircontext",
  "mlirformat",
+ "moremath",
+]
+
+[[package]]
+name = "mlirtarget"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "23c91f45a820790c3d0759ce10813226f111a87489c4da9201864bd6bba4e3cc"
+dependencies = [
+ "mlircontext",
+ "mlirformat",
+ "moremath",
+]
+
+[[package]]
+name = "mliruno"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bb6c1d7da92611f4a71088bd35801bc357dbce7f650a8d6ff34ebf78ca9aa99d"
+dependencies = [
+ "clap",
+ "mlircontext",
+ "mlirformat",
+ "mlirpass",
+ "mlirtarget",
  "moremath",
 ]
 
@@ -308,13 +333,10 @@ dependencies = [
 
 [[package]]
 name = "riscvc"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "clap",
- "mlircontext",
- "mlirformat",
- "mlirpass",
- "moremath",
+ "mliruno",
  "object",
  "regalloc2",
  "riscvc-macros",

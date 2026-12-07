@@ -41,7 +41,7 @@ pub mod macros {
 /// 中端：内部 IR 上的分析与变换（⛔ 不是 `codegen::opt`，那层在机器 IR 上）。
 pub mod opt;
 
-/// 插件接口（方言与 pass）。⛔ 必须跟着 `std` 走：它依赖 `ir` / `opt` / mlirformat，
+/// 插件接口（方言与 pass）。⛔ 必须跟着 `std` 走：它依赖 `ir` / `opt` / mliruno::format，
 /// 没门的话 `--no-default-features` 编不过，连带只用 `elf` 的下游（`default-features = false`）一起红。
 #[cfg(feature = "std")]
 pub mod plugin;

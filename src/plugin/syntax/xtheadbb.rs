@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("xtheadbb")]
 struct XtheadbbDialect;
@@ -24,49 +24,70 @@ impl Syntax for crate::feature::xthead::bb::XTheadBb {
 }
 
 /// `th.srri`
-#[mlir::op("xtheadbb.th.srri", generic_only)]
+#[mlir::op(
+    "xtheadbb.th.srri",
+    generic_only
+)]
 struct ThSrriOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.ext`
-#[mlir::op("xtheadbb.th.ext", generic_only)]
+#[mlir::op(
+    "xtheadbb.th.ext",
+    generic_only
+)]
 struct ThExtOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.extu`
-#[mlir::op("xtheadbb.th.extu", generic_only)]
+#[mlir::op(
+    "xtheadbb.th.extu",
+    generic_only
+)]
 struct ThExtuOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.ff0`
-#[mlir::op("xtheadbb.th.ff0", generic_only)]
+#[mlir::op(
+    "xtheadbb.th.ff0",
+    generic_only
+)]
 struct ThFf0Op {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.ff1`
-#[mlir::op("xtheadbb.th.ff1", generic_only)]
+#[mlir::op(
+    "xtheadbb.th.ff1",
+    generic_only
+)]
 struct ThFf1Op {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.rev`
-#[mlir::op("xtheadbb.th.rev", generic_only)]
+#[mlir::op(
+    "xtheadbb.th.rev",
+    generic_only
+)]
 struct ThRevOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,
 }
 
 /// `th.tstnbz`
-#[mlir::op("xtheadbb.th.tstnbz", generic_only)]
+#[mlir::op(
+    "xtheadbb.th.tstnbz",
+    generic_only
+)]
 struct ThTstnbzOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

@@ -1,5 +1,5 @@
 //! `llvm` 方言类型的文字（`!llvm.struct<(i32, array<4 x f32>)>` 去掉 `!llvm.` 后的部分）⇒ 结构。
-//! mlirformat 把方言类型原样存成 `Type::Extended { name: "llvm.struct", body: "<…>" }`，这里读 body。
+//! mliruno::format 把方言类型原样存成 `Type::Extended { name: "llvm.struct", body: "<…>" }`，这里读 body。
 
 /// llvm 方言类型（及其中嵌着的内建类型）。
 #[derive(Debug, Clone, PartialEq, Eq)]

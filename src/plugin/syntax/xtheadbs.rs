@@ -3,8 +3,8 @@
 //!
 //! ⚠ 由脚本照表的助记符逐个写出：表里加了指令，这里照样加一个 op 并注册。
 use super::Syntax;
-use mlircontext::{Type, ValueId};
-use mlirformat::{Dialect as _, Dialects, mlir};
+use mliruno::context::{Type, ValueId};
+use mliruno::format::{Dialect as _, Dialects, mlir};
 
 #[mlir::dialect("xtheadbs")]
 struct XtheadbsDialect;
@@ -18,7 +18,10 @@ impl Syntax for crate::feature::xthead::bs::XTheadBs {
 }
 
 /// `th.tst`
-#[mlir::op("xtheadbs.th.tst", generic_only)]
+#[mlir::op(
+    "xtheadbs.th.tst",
+    generic_only
+)]
 struct ThTstOp {
     args: Vec<ValueId>,
     res: Vec<Type<'static>>,

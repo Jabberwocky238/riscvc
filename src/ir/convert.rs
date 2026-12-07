@@ -1,16 +1,16 @@
-//! mlirformat 读入的 IR（SsaCfg；有高层方言的先经 mlirpass 下降成 llvm 方言，见 [`Registry::import`]）⇒ 内部 IR。函数体里的 op 按命名空间交给注册的方言插件（[`crate::plugin`]）下降，
+//! mliruno::format 读入的 IR（SsaCfg；有高层方言的先经 mliruno::pass 下降成 llvm 方言，见 [`Registry::import`]）⇒ 内部 IR。函数体里的 op 按命名空间交给注册的方言插件（[`crate::plugin`]）下降，
 //! `llvm` 方言是内置的那个（[`Module::op`]）。
 //!
-//! 带操作数分段的 op（`cond_br` / `switch` / `call` / `getelementptr` …）走 mlirformat `llvm` 方言的类型化结构体；
+//! 带操作数分段的 op（`cond_br` / `switch` / `call` / `getelementptr` …）走 mliruno::format `llvm` 方言的类型化结构体；
 //! 二元运算、转换、intrinsic 这类只有操作数与一两个属性的，按名字查表读通用 `Operation`。
 use super::llvm_type::LlvmType;
 use super::{
     Alias, ArgAttrs, BinOp, Block, BlockId, Callee, CastOp, Const, Error, FPred, Function, Global, IPred, Index, Inst, Intr, Kind, Linkage, Module, Op, Param, RmwOp, Target, Ty, Types, ValId,
 };
 use crate::plugin::Registry;
-use mlircontext::{Attribute, Dim, FloatKind, NamedAttr, OpId, Operation, RegionId, ShapedKind, Type, ValueId};
-use mlirformat::SsaCfg;
-use mlirformat::dialects::llvm;
+use mliruno::context::{Attribute, Dim, FloatKind, NamedAttr, OpId, Operation, RegionId, ShapedKind, Type, ValueId};
+use mliruno::format::SsaCfg;
+use mliruno::format::dialects::llvm;
 use std::collections::HashMap;
 
 impl TryFrom<&str> for Module {
@@ -433,12 +433,12 @@ fn intrinsic(name: &str, op: &Operation<'_>) -> Option<Intr> {
     })
 }
 
-/// 一个函数体的编号表（mlirformat 的值 ⇒ `ValId`，块 ⇒ `BlockId`）。
+/// 一个函数体的编号表（mliruno::format 的值 ⇒ `ValId`，块 ⇒ `BlockId`）。
 #[derive(Default)]
 struct Body {
     vals: Vec<Ty>,
     map: HashMap<ValueId, ValId>,
-    blocks: HashMap<mlircontext::BlockId, BlockId>,
+    blocks: HashMap<mliruno::context::BlockId, BlockId>,
 }
 
 impl Body {
@@ -458,11 +458,11 @@ impl Body {
         vs.iter().map(|&v| self.get(v)).collect()
     }
 
-    fn block(&self, b: mlircontext::BlockId) -> Result<BlockId, Error> {
+    fn block(&self, b: mliruno::context::BlockId) -> Result<BlockId, Error> {
         self.blocks.get(&b).copied().ok_or_else(|| Error::Parse(format!("没有块 {b:?}")))
     }
 
-    fn target(&self, b: mlircontext::BlockId, args: &[ValueId]) -> Result<Target, Error> {
+    fn target(&self, b: mliruno::context::BlockId, args: &[ValueId]) -> Result<Target, Error> {
         Ok(Target { block: self.block(b)?, args: self.all(args)? })
     }
 }
@@ -841,7 +841,7 @@ impl Module {
         i64::try_from((v << s).cast_signed() >> s).unwrap_or(0)
     }
 
-    /// 整数字面量（十进制或 `0x`，可带符号）⇒ 128 位补码。⛔ mlirformat 的 `Attribute::int`：它先把数字部分读成 i128
+    /// 整数字面量（十进制或 `0x`，可带符号）⇒ 128 位补码。⛔ mliruno::format 的 `Attribute::int`：它先把数字部分读成 i128
     /// 再取负，i128::MIN（`-170141183460469231731687303715884105728`，rustc 的 compiler_builtins 里就有）溢出报错。
     /// 收：-2¹²⁷ ..= 2¹²⁸ − 1（负的到 i128::MIN，正的到 u128::MAX —— `0xffff…` 是 128 位的位型）。
     /// ⛔ 更宽的（i256 的大常数）截断：`Const::Int` 只有 128 位，截了就是静默算错 ⇒ 报错。
@@ -1181,7 +1181,7 @@ impl Module {
 #[cfg(test)]
 mod tests {
     use super::Module;
-    use mlircontext::{Attribute, Str};
+    use mliruno::context::{Attribute, Str};
 
     fn lit(s: &str) -> Result<i128, String> {
         Module::int_lit(&Attribute::Int { lit: Str::Borrowed(s), ty: None }).map_err(|e| e.to_string())

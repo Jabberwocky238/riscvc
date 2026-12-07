@@ -1,4 +1,4 @@
-//! 高层方言的输入：func / arith / scf / memref 写的函数经 mlirpass 下降成 llvm 方言（`plugin::LOWERING`），
+//! 高层方言的输入：func / arith / scf / memref 写的函数经 mliruno::pass 下降成 llvm 方言（`plugin::LOWERING`），
 //! 编译、链接，在解释器里跑。
 use riscvc::plugin::Registry;
 use riscvc::sim::{Cpu, Stop};
