@@ -193,7 +193,6 @@ codegen/rv64i-demanded-bits/and_allones 结果：【poison：nsw / nuw 溢出，
 codegen/rv64i-tricky-shifts/tricky_ashr 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】tricky_ashr(0xf6b305aa2ec7ff97, 0x67ff8481dcbfede7)：riscvc Returned 0x0  ≠  llc Returned 0x5d8fff
 codegen/rv64i-tricky-shifts/tricky_lshr 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】tricky_lshr(0xffffffffffffffff, 0xffffffffffffffff)：riscvc Returned 0x0  ≠  llc Returned 0x1
 codegen/rv64i-tricky-shifts/tricky_shl 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】tricky_shl(0x38, 0x93d210071f60fc11)：riscvc Returned 0x700000  ≠  llc Returned 0x0
-codegen/rv64xtheadbb/cttz_zero_undef_i32 结果：【poison：cttz(0, zero_poison)；非零输入的移位已对参考实现核过】cttz_zero_undef_i32(0x0)：riscvc Returned 0x20  ≠  llc Returned 0x0
 codegen/rv64zbb-zbkb/not_shl_one_i64 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】not_shl_one_i64(0xdf5622fda0ba197a)：riscvc Returned 0xfbffffffffffffff  ≠  llc Returned 0xfffffffffbffffff
 codegen/rv64zbb/ctpop32_eq_one_nonzero 结果：【poison：违反返回值的 range 属性（ctpop(0) 不在 [1, 33)）】ctpop32_eq_one_nonzero(0x0)：riscvc Returned 0x0  ≠  llc Returned 0x1
 codegen/rv64zbb/ctpop32_ne_one_nonzero 结果：【poison：违反返回值的 range 属性（ctpop(0) 不在 [1, 33)）】ctpop32_ne_one_nonzero(0x0)：riscvc Returned 0x1  ≠  llc Returned 0x0
@@ -207,7 +206,6 @@ codegen/rv64zbb/ctpop_v2i64_eq_one 编译：指令选择：ctpop_v2i64_eq_one：
 codegen/rv64zbb/ctpop_v2i64_ne_one 编译：指令选择：ctpop_v2i64_ne_one：向量的 Ctpop 还没做（Intr(Ctpop, [ValId(0)])）
 codegen/rv64zbb/ctpop_v2i64_ugt_one 编译：指令选择：ctpop_v2i64_ugt_one：向量的 Ctpop 还没做（Intr(Ctpop, [ValId(0)])）
 codegen/rv64zbb/ctpop_v2i64_ult_two 编译：指令选择：ctpop_v2i64_ult_two：向量的 Ctpop 还没做（Intr(Ctpop, [ValId(0)])）
-codegen/rv64zbb/cttz_zero_undef_i32 结果：【poison：cttz(0, zero_poison)】cttz_zero_undef_i32(0x0)：riscvc Returned 0x20  ≠  llc Returned 0x0
 codegen/rv64zbs/bclr_i64_no_mask 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】bclr_i64_no_mask(0xffff, 0x7830ae7e279793c0)：riscvc Returned 0xfffe  ≠  llc Returned 0xffff
 codegen/rv64zbs/bext_i64_no_mask 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】bext_i64_no_mask(0xffff, 0x52e4c708d9892c25)：riscvc Returned 0x0  ≠  llc Returned 0x1
 codegen/rv64zbs/binv_i64_no_mask 域外：【poison：nsw / nuw 溢出，或移位量 ≥ 位宽】binv_i64_no_mask(0x8f470954cf1323f6, 0x3cd89c392debca93)：riscvc Returned 0x8f470954cf1b23f6  ≠  llc Returned 0x8f4f09
@@ -234,7 +232,6 @@ codegen/shifts/lshr64_shamt32 域外：【poison：移位量 ≥ 位宽（含 64
 codegen/shifts/shl64 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】shl64(0x8, 0xb8592bc868ce0195)：riscvc Returned 0x1000000  ≠  llc Returned 0x100000000000000
 codegen/shifts/shl64_minsize 域外：【poison：移位量 ≥ 位宽（0x80000000）；i64 移位量 0..63 已对 Rust 参考实现核过】shl64_minsize(0x1, 0x80000000)：riscvc Returned 0x1  ≠  llc Returned 0x100000001
 codegen/shifts/shl64_shamt32 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】shl64_shamt32(0x27, 0xdf5d93ae)：riscvc Returned 0x9c00000000000  ≠  llc Returned 0x9c000
-codegen/shl-cttz/shl_cttz_constant_i64 结果：【poison：cttz(0, zero_poison)；非零输入的移位已对参考实现核过】shl_cttz_constant_i64(0x0)：riscvc Returned 0x4  ≠  llc Returned 0x400000000
 codegen/short-forward-branch-opt/select_sll 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】select_sll(0x4685c7ec68d9a1f9, 0x9143326e75bd5115, 0x0, 0x0)：riscvc Returned 0xfd8d1b343f200000  ≠  llc Returned 0x3f
 codegen/short-forward-branch-opt/select_sra 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】select_sra(0x9ddc357a5210b102, 0x7fffffffffffffff, 0xcb2d42bfd788931c, 0x0)：riscvc Returned 0xffffffffffffffff  ≠  ll
 codegen/short-forward-branch-opt/select_srl 域外：【poison：移位量 ≥ 位宽（含 64−y 在 y=0、y|64 恒越界、常数 42）；i64 移位量 0..63、rotl / rotr y∈1..63 已对 Rust 参考实现核过，全对】select_srl(0x6ddf493bea42edf2, 0x1b454d08391ca48f, 0x80, 0x0)：riscvc Returned 0xdbbe9277d485  ≠  llc Returned 0xdbbe
@@ -274,7 +271,6 @@ codegen/xcvmem 解析：`llvm.insertelement`：lb_ri_inc：不支持的 op `llvm
 codegen/xqccmp-callee-saved-gprs 解析：`llvm.inline_asm`：foo：不支持的 op `llvm.inline_asm`
 codegen/xqccmp-push-pop-popret 解析：`llvm.func`：foo_with_irq：函数属性 `interrupt` 不支持
 codegen/xqcia 解析：`llvm.intr.ushl.sat`：shlusat：不支持的 op `llvm.intr.ushl.sat`
-codegen/xqcibm-cto-clo-brev/test_cttz_i64_zero_undef 域外：【poison：cttz(0, zero_poison)；非零输入的移位已对参考实现核过】test_cttz_i64_zero_undef(0xffffffffffffffff)：riscvc Returned 0x40  ≠  llc Returned 0x20
 codegen/zfh-half-intrinsics 解析：`llvm.intr.lrint`：lrint_f16：不支持的 op `llvm.intr.lrint`
 codegen/zfhmin-half-intrinsics 解析：`llvm.intr.lrint`：lrint_f16：不支持的 op `llvm.intr.lrint`
 codegen/zicfilp-indirect-branch 解析：`llvm.blockaddress`：不支持的 op `llvm.blockaddress`

@@ -93,11 +93,13 @@ impl Module {
         let registers = opts.registers.clone().without_int(opts.pool);
         let fpr_spill = opts.fpr_spill && opts.target.float();
         let mut bodies: Vec<(usize, post::PFunc)> = Vec::new();
+        let mut cttz_table = false;
         for (id, f) in self.functions.iter().enumerate() {
             if f.blocks.is_empty() {
                 continue;
             }
             let mut sel = isel::Isel::select(self, f, opts.modules, &opts.target)?;
+            cttz_table |= sel.cttz_table;
             sel.optimize();
             let mf = mir::MFunc::new(sel.blocks.clone(), sel.vregs, sel.double);
             if !mf.well_formed() {
@@ -148,6 +150,10 @@ impl Module {
             let _ = writeln!(text, ".Lfunc_end{id}:\n\t.size\t{}, .Lfunc_end{id}-{}\n", f.name, f.name);
         }
         text.push_str(&pool.data());
+        if cttz_table {
+            let bytes: Vec<String> = isel::Isel::cttz_table().iter().map(u8::to_string).collect();
+            let _ = writeln!(text, "\t.section\t.rodata,\"a\",@progbits\n{}:\n\t.byte\t{}\n", isel::CTTZ_TABLE, bytes.join(", "));
+        }
         for g in &self.globals {
             self.global_asm(g, &mut text);
         }

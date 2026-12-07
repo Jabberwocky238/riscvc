@@ -382,7 +382,7 @@ fn intrinsic(name: &str, op: &Operation<'_>) -> Option<Intr> {
     let libm = |base: &str| Intr::Libm(String::from(base));
     Some(match name {
         "ctlz" => Intr::Ctlz,
-        "cttz" => Intr::Cttz,
+        "cttz" => Intr::Cttz(matches!(prop(op, "is_zero_poison"), Some(Attribute::Bool(true)))),
         "ctpop" => Intr::Ctpop,
         "bswap" => Intr::Bswap,
         "bitreverse" => Intr::Bitreverse,

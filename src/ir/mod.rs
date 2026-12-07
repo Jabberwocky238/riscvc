@@ -78,7 +78,8 @@ enums! {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Intr {
     Ctlz,
-    Cttz,
+    /// `is_zero_poison`：实参为 0 时结果是 poison（不用管 0 ⇒ 位宽）。
+    Cttz(bool),
     Ctpop,
     Bswap,
     Bitreverse,

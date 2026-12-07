@@ -6,9 +6,46 @@ use crate::feature::{Zmmul, Float, M};
 use crate::isa::{Opcode, Rv32i as IOp, Rm};
 
 
+/// 尾随零的 de Bruijn 表的标号（模块内局部，用到就在模块末尾的 `.rodata` 出一份）。
+pub const CTTZ_TABLE: &str = ".Lriscvc_cttz32";
+
 impl Isel<'_> {
     fn bits_of(&self, v: ValId) -> u32 {
         self.types().bits(self.ty(v)).unwrap_or(32)
+    }
+
+    /// i64 的 ctlz / cttz：按「先看的那半字是不是 0」分两路，只数一半（同 LLVM 把
+    /// `select(hi ≠ 0, ctlz(hi), 32 + ctlz(lo))` 落成分支、MachineSink 再把两边的计数沉进各自的分支）。
+    /// ```text
+    /// 本块：bne 先看的, zero ⇒ 一 : 二
+    /// 一：  数先看的（不是 0）           ⇒ 出口(c)
+    /// 二：  32 + 数另一半（0 ⇒ 32 + 32）  ⇒ 出口(c)
+    /// ```
+    fn count64(&mut self, i: &Intr, lo: R, hi: R) -> R {
+        let (first, second) = if matches!(i, Intr::Ctlz) { (hi, lo) } else { (lo, hi) };
+        let (one, two, done) = (self.new_block(), self.new_block(), self.new_block());
+        let out = self.xr();
+        let R::V(ov) = out else { unreachable!("新建的虚拟寄存器") };
+        self.blocks[done].params = vec![ov];
+        self.branch(IOp::Bne, first, R::ZERO, one, two);
+        self.cur = one;
+        let c = match i {
+            Intr::Ctlz => self.ctlz32(first),
+            _ => self.cttz32_poison(first),
+        };
+        let c = self.virt(c);
+        self.jump(done, vec![c]);
+        self.cur = two;
+        let c = match i {
+            Intr::Ctlz => self.ctlz32(second),
+            Intr::Cttz(true) => self.cttz32_poison(second),
+            _ => self.cttz32(second),
+        };
+        let c = self.ri(IOp::Addi, c, 32);
+        let c = self.virt(c);
+        self.jump(done, vec![c]);
+        self.cur = done;
+        out
     }
 
     /// 32 位的 1 的个数。
@@ -42,12 +79,39 @@ impl Isel<'_> {
         self.pop32(n)
     }
 
-    /// 32 位尾随零个数（0 ⇒ 32）。
+    /// 32 位尾随零个数（0 ⇒ 32）：同 LLVM `CTTZTableLookup`（没有 Zbb 的 ctpop / ctlz 时）——
+    /// `(x & −x) · 0x077CB531 >> 27` 查 de Bruijn 表（[`CTTZ_TABLE`]，模块里出一份），`x = 0` 时查到 0，再或上 `(x == 0) << 5`。
     fn cttz32(&mut self, x: R) -> R {
+        let v = self.cttz32_poison(x);
+        let z = self.ri(IOp::Sltiu, x, 1);
+        let z = self.ri(IOp::Slli, z, 5);
+        self.rr(IOp::Or, v, z)
+    }
+
+    /// 同 [`Self::cttz32`]，`x = 0` 时随便（查到 0）。
+    fn cttz32_poison(&mut self, x: R) -> R {
         let neg = self.rr(IOp::Sub, R::ZERO, x);
         let t = self.rr(IOp::And, x, neg);
-        let t = self.ri(IOp::Addi, t, -1);
-        self.pop32(t)
+        let k = self.li(0x077C_B531);
+        let m = self.rr(Zmmul::Mul, t, k);
+        let i = self.ri(IOp::Srli, m, 27);
+        let base = self.xr();
+        self.emit(MOp::La(String::from(CTTZ_TABLE), 0), &[base], &[]);
+        let at = self.rr(IOp::Add, base, i);
+        let v = self.xr();
+        self.emit(MOp::Load(IOp::Lbu.into(), Base::Reg(at), 0), &[v], &[at]);
+        self.cttz_table = true;
+        v
+    }
+
+    /// [`CTTZ_TABLE`] 的内容：`table[(0x077CB531 << i) >> 27] = i`。
+    #[must_use]
+    pub fn cttz_table() -> [u8; 32] {
+        let mut t = [0u8; 32];
+        for i in 0..32u8 {
+            t[(0x077C_B531u32 << i >> 27) as usize] = i;
+        }
+        t
     }
 
     fn bswap32(&mut self, x: R) -> R {
@@ -236,6 +300,10 @@ impl Isel<'_> {
     /// 33 位以上的 ctlz / cttz / ctpop：逐字算，「更高（低）的字全是 0」才累加下一字 ⇒ 结果只在低字。
     pub(super) fn wide_count(&mut self, i: &Intr, x: &[R], w: u32) -> Vec<R> {
         let n = x.len();
+        if n == 2 && w == 64 && matches!(i, Intr::Ctlz | Intr::Cttz(_)) {
+            let r = self.count64(i, x[0], x[1]);
+            return vec![r, R::ZERO];
+        }
         let top = Self::top_bits(w);
         let r = match i {
             Intr::Ctpop => {
@@ -446,7 +514,7 @@ impl Isel<'_> {
             return self.soft_fmath(i, args, sfx);
         }
         // 向量的位操作还没逐 lane 做：⛔ 只算第一条 lane
-        if matches!(i, Intr::Ctlz | Intr::Cttz | Intr::Ctpop | Intr::Bswap | Intr::Bitreverse | Intr::Abs | Intr::Fshl | Intr::Fshr)
+        if matches!(i, Intr::Ctlz | Intr::Cttz(_) | Intr::Ctpop | Intr::Bswap | Intr::Bitreverse | Intr::Abs | Intr::Fshl | Intr::Fshr)
             && let Some(a) = args.first()
             && matches!(self.kind(self.ty(*a)), Kind::Vector(..))
         {
@@ -486,7 +554,7 @@ impl Isel<'_> {
         Ok(match i {
             Intr::Nop | Intr::VaEnd => Vec::new(),
             Intr::Expect => self.get(args[0])?,
-            Intr::Ctlz | Intr::Cttz | Intr::Ctpop => {
+            Intr::Ctlz | Intr::Cttz(_) | Intr::Ctpop => {
                 let w = self.bits_of(args[0]);
                 if w > 32 {
                     let x = self.get(args[0])?;
@@ -498,14 +566,16 @@ impl Isel<'_> {
                             let c = self.ctlz32(x);
                             if w < 32 { self.ri(IOp::Addi, c, -(32 - w as i32)) } else { c }
                         }
-                        Intr::Cttz => {
+                        Intr::Cttz(poison) => {
+                            // 窄的照样放哨兵位（同 llc：0 是 poison 时也给位宽）
                             let x = if w < 32 {
                                 let top = self.li(1 << w);
                                 self.rr(IOp::Or, x, top)
                             } else {
                                 x
                             };
-                            self.cttz32(x)
+                            // 0 是 poison（同 LLVM 的 CTTZ_ZERO_POISON）或者放了哨兵位不会是 0 ⇒ 查表就完
+                            if *poison || w < 32 { self.cttz32_poison(x) } else { self.cttz32(x) }
                         }
                         _ => self.pop32(x),
                     }]

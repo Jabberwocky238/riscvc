@@ -20,6 +20,7 @@ mod divc;
 mod float;
 mod int;
 mod intr;
+pub use intr::CTTZ_TABLE;
 mod mem;
 mod wide;
 
@@ -58,6 +59,8 @@ pub struct Selected {
     pub dynamic_sp: bool,
     /// 目标有 D：浮点寄存器 64 位（搬运 `fmv.d`、溢出 / 保存 8 字节）。
     pub double: bool,
+    /// 用到了尾随零的 de Bruijn 表（[`CTTZ_TABLE`]）。
+    pub cttz_table: bool,
 }
 
 pub struct Isel<'m> {
@@ -103,6 +106,8 @@ pub struct Isel<'m> {
     rounds: HashMap<ValId, (ValId, Rm, bool)>,
     out_args: i32,
     calls: bool,
+    /// 用到了尾随零的 de Bruijn 表。
+    cttz_table: bool,
     varargs: Option<u8>,
     /// 可变参数函数：具名参数占了多少入参区（第一个可变参数在栈上的偏移）。
     varargs_stack: i32,
@@ -142,6 +147,7 @@ impl<'m> Isel<'m> {
             rounds: HashMap::new(),
             out_args: 0,
             calls: false,
+            cttz_table: false,
             varargs: None,
             varargs_stack: 0,
             dynamic_sp: false,
@@ -194,6 +200,7 @@ impl<'m> Isel<'m> {
             varargs: s.varargs,
             dynamic_sp: s.dynamic_sp,
             double,
+            cttz_table: s.cttz_table,
         })
     }
 
