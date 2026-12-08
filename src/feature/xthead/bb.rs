@@ -1,39 +1,207 @@
-//! XTheadBb：位操作。
-use super::XtForm;
-use crate::macros::Isa;
+//! `xtheadbb`：`th.srri`、`th.ext(u)`、`th.ff0` / `th.ff1`、`th.rev`、`th.tstnbz`。每条一个机器级 op（汇编 / 机器码格式在 `asmfmt` / `mcfmt` 里），语义见各 op 的 [`XtExec`]。
+//!
+//! ⚠ 由脚本照编码表逐个写出：加指令就照样加一个 op，并在 [`XTheadBb`] 的表里列上。
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Isa)]
-#[isa(name = "xtheadbb", form = XtForm)]
-pub enum XTheadBb {
-    /// 循环右移
-    #[isa("th.srri", Shift, 0x1000_100b, exec = |c, i| c.set(i.rd, c.x(i.rs1).rotate_right(i.imm.cast_unsigned())))]
-    Srri,
-    /// rs1[msb:lsb] 符号扩展
-    #[isa("th.ext", Bitfield, 0x0000_200b, exec = |c, i| c.set(i.rd, XTheadBb::bits(c.x(i.rs1), i.imm, i.rs3, true)))]
-    Ext,
-    /// rs1[msb:lsb] 零扩展
-    #[isa("th.extu", Bitfield, 0x0000_300b, exec = |c, i| c.set(i.rd, XTheadBb::bits(c.x(i.rs1), i.imm, i.rs3, false)))]
-    Extu,
-    /// 从高位起第一个 0 的位置（= 前导 1 个数）
-    #[isa("th.ff0", R1, 0x8400_100b, exec = |c, i| c.set(i.rd, c.x(i.rs1).leading_ones()))]
-    Ff0,
-    /// 从高位起第一个 1 的位置（= 前导 0 个数）
-    #[isa("th.ff1", R1, 0x8600_100b, exec = |c, i| c.set(i.rd, c.x(i.rs1).leading_zeros()))]
-    Ff1,
-    /// 字节反序
-    #[isa("th.rev", R1, 0x8200_100b, exec = |c, i| c.set(i.rd, c.x(i.rs1).swap_bytes()))]
-    Rev,
-    /// 每个字节：为 0 ⇒ 0xff，否则 0
-    #[isa("th.tstnbz", R1, 0x8000_100b, exec = |c, i| c.set(i.rd, u32::from_le_bytes(c.x(i.rs1).to_le_bytes().map(|b| if b == 0 { 0xff } else { 0 }))))]
-    Tstnbz,
+use mliruno::context::ValueId;
+use mliruno::format::dialects::riscv::Gpr;
+use mliruno::format::{SsaCfg, UImm, mlir};
+
+use super::{Visit, XtExec, XtTable, n, x};
+use crate::ext::Exec;
+
+/// `th.srri`
+#[mlir::op(
+    "xtheadbb.th_srri",
+    format = "$rs1 `,` $shamt attr-dict `:` type($rs1) `->` type($rd)",
+    asmfmt = "`th.srri` $rd `,` $rs1 `,` $shamt",
+    mcfmt = "0001000 shamt:5 rs1:5 001 rd:5 0001011"
+)]
+#[derive(PartialEq)]
+pub struct ThSrri {
+    /// 结果 rd
+    #[dtype]
+    pub rd: Gpr,
+    /// 基址 / 源 rs1
+    #[dtype(reg = Gpr)]
+    pub rs1: ValueId,
+    /// 移位量 / 位号
+    pub shamt: UImm<5>,
 }
 
-impl XTheadBb {
-    /// `v[msb:lsb]`，有 / 无符号扩展（msb < lsb ⇒ 只取 lsb 一位，同硬件的截断）。
-    fn bits(v: u32, msb: i32, lsb: u8, signed: bool) -> u32 {
-        let (msb, lsb) = (msb.cast_unsigned().max(u32::from(lsb)), u32::from(lsb));
-        let width = msb - lsb + 1;
-        let t = v << (31 - msb);
-        if signed { (t.cast_signed() >> (32 - width)).cast_unsigned() } else { t >> (32 - width) }
+impl XtExec for ThSrri {
+    fn exec(&self, ssa: &SsaCfg<'_>, c: &mut Exec<'_, '_>) {
+        c.set(n(self.rd), c.x(x(ssa, self.rs1)).rotate_right(self.shamt.0));
     }
+}
+
+/// `th.ext`
+#[mlir::op(
+    "xtheadbb.th_ext",
+    format = "$rs1 `,` $msb `,` $lsb attr-dict `:` type($rs1) `->` type($rd)",
+    asmfmt = "`th.ext` $rd `,` $rs1 `,` $msb `,` $lsb",
+    mcfmt = "0 msb:5 0 lsb:5 rs1:5 010 rd:5 0001011"
+)]
+#[derive(PartialEq)]
+pub struct ThExt {
+    /// 结果 rd
+    #[dtype]
+    pub rd: Gpr,
+    /// 基址 / 源 rs1
+    #[dtype(reg = Gpr)]
+    pub rs1: ValueId,
+    /// 最高位
+    pub msb: UImm<5>,
+    /// 最低位
+    pub lsb: UImm<5>,
+}
+
+impl XtExec for ThExt {
+    fn exec(&self, ssa: &SsaCfg<'_>, c: &mut Exec<'_, '_>) {
+        c.set(n(self.rd), bits(c.x(x(ssa, self.rs1)), self.msb.0, self.lsb.0, true));
+    }
+}
+
+/// `th.extu`
+#[mlir::op(
+    "xtheadbb.th_extu",
+    format = "$rs1 `,` $msb `,` $lsb attr-dict `:` type($rs1) `->` type($rd)",
+    asmfmt = "`th.extu` $rd `,` $rs1 `,` $msb `,` $lsb",
+    mcfmt = "0 msb:5 0 lsb:5 rs1:5 011 rd:5 0001011"
+)]
+#[derive(PartialEq)]
+pub struct ThExtu {
+    /// 结果 rd
+    #[dtype]
+    pub rd: Gpr,
+    /// 基址 / 源 rs1
+    #[dtype(reg = Gpr)]
+    pub rs1: ValueId,
+    /// 最高位
+    pub msb: UImm<5>,
+    /// 最低位
+    pub lsb: UImm<5>,
+}
+
+impl XtExec for ThExtu {
+    fn exec(&self, ssa: &SsaCfg<'_>, c: &mut Exec<'_, '_>) {
+        c.set(n(self.rd), bits(c.x(x(ssa, self.rs1)), self.msb.0, self.lsb.0, false));
+    }
+}
+
+/// `th.ff0`
+#[mlir::op(
+    "xtheadbb.th_ff0",
+    format = "$rs1 attr-dict `:` type($rs1) `->` type($rd)",
+    asmfmt = "`th.ff0` $rd `,` $rs1",
+    mcfmt = "100001000000 rs1:5 001 rd:5 0001011"
+)]
+#[derive(PartialEq)]
+pub struct ThFf0 {
+    /// 结果 rd
+    #[dtype]
+    pub rd: Gpr,
+    /// 基址 / 源 rs1
+    #[dtype(reg = Gpr)]
+    pub rs1: ValueId,
+}
+
+impl XtExec for ThFf0 {
+    fn exec(&self, ssa: &SsaCfg<'_>, c: &mut Exec<'_, '_>) {
+        c.set(n(self.rd), c.x(x(ssa, self.rs1)).leading_ones());
+    }
+}
+
+/// `th.ff1`
+#[mlir::op(
+    "xtheadbb.th_ff1",
+    format = "$rs1 attr-dict `:` type($rs1) `->` type($rd)",
+    asmfmt = "`th.ff1` $rd `,` $rs1",
+    mcfmt = "100001100000 rs1:5 001 rd:5 0001011"
+)]
+#[derive(PartialEq)]
+pub struct ThFf1 {
+    /// 结果 rd
+    #[dtype]
+    pub rd: Gpr,
+    /// 基址 / 源 rs1
+    #[dtype(reg = Gpr)]
+    pub rs1: ValueId,
+}
+
+impl XtExec for ThFf1 {
+    fn exec(&self, ssa: &SsaCfg<'_>, c: &mut Exec<'_, '_>) {
+        c.set(n(self.rd), c.x(x(ssa, self.rs1)).leading_zeros());
+    }
+}
+
+/// `th.rev`
+#[mlir::op(
+    "xtheadbb.th_rev",
+    format = "$rs1 attr-dict `:` type($rs1) `->` type($rd)",
+    asmfmt = "`th.rev` $rd `,` $rs1",
+    mcfmt = "100000100000 rs1:5 001 rd:5 0001011"
+)]
+#[derive(PartialEq)]
+pub struct ThRev {
+    /// 结果 rd
+    #[dtype]
+    pub rd: Gpr,
+    /// 基址 / 源 rs1
+    #[dtype(reg = Gpr)]
+    pub rs1: ValueId,
+}
+
+impl XtExec for ThRev {
+    fn exec(&self, ssa: &SsaCfg<'_>, c: &mut Exec<'_, '_>) {
+        c.set(n(self.rd), c.x(x(ssa, self.rs1)).swap_bytes());
+    }
+}
+
+/// `th.tstnbz`
+#[mlir::op(
+    "xtheadbb.th_tstnbz",
+    format = "$rs1 attr-dict `:` type($rs1) `->` type($rd)",
+    asmfmt = "`th.tstnbz` $rd `,` $rs1",
+    mcfmt = "100000000000 rs1:5 001 rd:5 0001011"
+)]
+#[derive(PartialEq)]
+pub struct ThTstnbz {
+    /// 结果 rd
+    #[dtype]
+    pub rd: Gpr,
+    /// 基址 / 源 rs1
+    #[dtype(reg = Gpr)]
+    pub rs1: ValueId,
+}
+
+impl XtExec for ThTstnbz {
+    fn exec(&self, ssa: &SsaCfg<'_>, c: &mut Exec<'_, '_>) {
+        c.set(n(self.rd), u32::from_le_bytes(c.x(x(ssa, self.rs1)).to_le_bytes().map(|b| if b == 0 { 0xff } else { 0 })));
+    }
+}
+
+/// `xtheadbb` 的 op 表
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct XTheadBb;
+
+impl XtTable for XTheadBb {
+    const NAME: &str = "xtheadbb";
+
+    fn each<V: Visit>(v: &mut V) {
+        let _ = v.op::<ThSrri>()
+            || v.op::<ThExt>()
+            || v.op::<ThExtu>()
+            || v.op::<ThFf0>()
+            || v.op::<ThFf1>()
+            || v.op::<ThRev>()
+            || v.op::<ThTstnbz>();
+    }
+}
+
+/// `v` 的第 `msb`–`lsb` 位（`msb` 小于 `lsb` 时按 `lsb` 算），`signed` 时符号扩展
+fn bits(v: u32, msb: u32, lsb: u32, signed: bool) -> u32 {
+    let msb = msb.max(lsb);
+    let width = msb - lsb + 1;
+    let t = v << (31 - msb);
+    if signed { (t.cast_signed() >> (32 - width)).cast_unsigned() } else { t >> (32 - width) }
 }

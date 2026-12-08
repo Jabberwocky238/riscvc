@@ -436,7 +436,12 @@ pub enum Zmmul {
 - On the enum: `#[pseudo(...)]` pseudo-instruction templates, `alias = …` print aliases, `form = …` a custom
   format type.
 - If the standard formats (R / I / S / B / U / J / R4 …) are not enough, implement `riscvc::isa::Layout` for your
-  own format — see [`src/feature/xthead/`](src/feature/xthead/).
+  own format.
+- Or describe the instructions as machine-level mliruno ops instead, like the ten T-Head extensions in
+  [`src/feature/xthead/`](src/feature/xthead/): one `#[mlir::op]` struct per instruction with `asmfmt` / `mcfmt`
+  (registers typed `!riscv.x` / `!riscv.f`), semantics in `feature::xthead::XtExec`, the op list in an `XtTable`;
+  `feature::xthead::Xt<YourTable>` is then the `Module` (assembling, decoding, printing, executing and selecting all go
+  through the ops, so there is no second encoding table), and its plugin dialect registers the ops too.
 - Wrap the table as `riscvc::ext::Std<YourTable>` to obtain a `Module`, then hand it to
   `Assembler::modules`, `Disassembler::modules` and `Cpu::run_on`.
 - A `Module` is an extension pack: it is `Assemble + Disassemble` plus a name and `execute`. The two halves are

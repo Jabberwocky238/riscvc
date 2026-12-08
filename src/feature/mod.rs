@@ -32,11 +32,11 @@ pub use f::{FForm, Float};
 pub use m::M;
 pub use zicsr::Zicsr;
 pub use zmmul::Zmmul;
-use xthead::{ba::XTheadBa, bb::XTheadBb, bs::XTheadBs, cmo::XTheadCmo, condmov::XTheadCondMov, fmemidx::XTheadFMemIdx, mac::XTheadMac, memidx::XTheadMemIdx, mempair::XTheadMemPair, sync::XTheadSync};
+use xthead::{Xt, XtModule, ba::XTheadBa, bb::XTheadBb, bs::XTheadBs, cmo::XTheadCmo, condmov::XTheadCondMov, fmemidx::XTheadFMemIdx, mac::XTheadMac, memidx::XTheadMemIdx, mempair::XTheadMemPair, sync::XTheadSync};
 
 /// 内置的表一次列全（`表 常量 "版本"`，按 `-march` 的规范次序）⇒ 模块常量、目标描述、按名字执行。
 macro_rules! tables {
-    ($($t:ident $k:ident $ver:literal),* $(,)?) => {
+    ($($t:ident $k:ident $ver:literal),* ; $($xt:ident $xk:ident $xver:literal),* $(,)?) => {
         /// ⭐ 内置扩展的模块：`Target::rv32i().with(&builtin::M)`，或交给 `.modules(&[&builtin::XTHEADCMO, …])`。
         pub mod builtin {
             use super::*;
@@ -44,12 +44,18 @@ macro_rules! tables {
                 #[doc = concat!("`", stringify!($t), "` 那张表。")]
                 pub const $k: Std<$t> = Std::new();
             )*
+            $(
+                #[doc = concat!("玄铁 `", stringify!($xt), "`：机器级方言的 op 表（见 `feature/xthead`）。")]
+                pub const $xk: Xt<$xt> = Xt::new();
+            )*
+            /// 全部玄铁模块。
+            pub const XTHEAD: &[&dyn XtModule] = &[$(&$xk),*];
             /// 16 位压缩指令。
             pub const C: Compressed = Compressed;
             /// Zcd：C 与 D 都挂上时的压缩双精度访存（由 [`Target::with`] 带上，⛔ 单独列在 `ALL` 里）。
             pub const ZCD: CompressedD = CompressedD;
             /// 全部内置模块与版本（`-march` 的规范次序；C 另算，见 [`Target::march`]）。
-            pub const ALL: &[(&dyn Module, &str)] = &[$((&$k, $ver),)* (&C, "2p0")];
+            pub const ALL: &[(&dyn Module, &str)] = &[$((&$k, $ver),)* $((&$xk, $xver),)* (&C, "2p0")];
         }
 
         impl Target<'_> {
@@ -60,6 +66,11 @@ macro_rules! tables {
                 $(if self.has(builtin::$k.name()) {
                     out.extend($t::ALL.iter().map(|o| (o.bits(), o.mask())));
                 })*
+                for m in builtin::XTHEAD {
+                    if self.has(m.name()) {
+                        out.extend(m.patterns());
+                    }
+                }
                 out
             }
 
@@ -69,6 +80,9 @@ macro_rules! tables {
                 $(if name == builtin::$k.name() {
                     return Std::<$t>::new().execute(cx, bytes);
                 })*
+                if let Some(m) = builtin::XTHEAD.iter().find(|m| m.name() == name) {
+                    return m.run(cx, bytes);
+                }
                 if name == "c" {
                     return Compressed.execute(cx, bytes);
                 }
@@ -84,7 +98,7 @@ macro_rules! tables {
 }
 
 tables!(
-    M M "2p0", Atomic A "2p1", Float F "2p2", Double D "2p2", Zicsr ZICSR "2p0", Zmmul ZMMUL "1p0",
+    M M "2p0", Atomic A "2p1", Float F "2p2", Double D "2p2", Zicsr ZICSR "2p0", Zmmul ZMMUL "1p0";
     XTheadBa XTHEADBA "1p0", XTheadBb XTHEADBB "1p0", XTheadBs XTHEADBS "1p0", XTheadCmo XTHEADCMO "1p0", XTheadCondMov XTHEADCONDMOV "1p0",
     XTheadFMemIdx XTHEADFMEMIDX "1p0", XTheadMac XTHEADMAC "1p0", XTheadMemIdx XTHEADMEMIDX "1p0", XTheadMemPair XTHEADMEMPAIR "1p0", XTheadSync XTHEADSYNC "1p0",
 );

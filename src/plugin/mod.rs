@@ -76,6 +76,27 @@ impl<T: crate::ext::Semantics + Syntax> Dialect for crate::ext::Std<T> {
     }
 }
 
+/// 玄铁扩展的插件方言：同 [`crate::ext::Std`] 的那份（`<扩展名>.<助记符>` 下降成 [`Op::Custom`](crate::ir::Op::Custom)），
+/// 另外方言里还有它的机器级 op（`<扩展名>.th_<助记符>`，见 `feature/xthead`）。
+impl<E: crate::feature::xthead::XtTable + Syntax> Dialect for crate::feature::xthead::Xt<E> {
+    fn namespace(&self) -> &str {
+        E::NAME
+    }
+
+    fn register(&self, dialects: &mut Dialects) {
+        E::register(dialects);
+    }
+
+    fn lower(&self, cx: &mut Lowering<'_, '_>) -> Result<(), Error> {
+        let name = cx.name();
+        let known = name.strip_prefix(E::NAME).and_then(|m| m.strip_prefix('.')).is_some_and(crate::feature::xthead::Xt::<E>::knows_mnemonic);
+        if !known {
+            return Err(Error::Op { op: String::from(name), why: format!("`{}` 扩展里没有这条指令", E::NAME) });
+        }
+        cx.custom()
+    }
+}
+
 /// ⭐ 缺省的下降流水线（mliruno::pass，与 mlir-opt 同名同义）：高层方言 ⇒ llvm 方言，index 按 RV32 取 32 位。
 /// 只在模块里有 llvm / builtin / 插件方言以外的 op 时才跑，纯 llvm 方言的输入原样走。
 /// expand-strided-metadata 放最前：它把 subview 一类的偏移 / 步长算成 `affine.apply`，要由后面的 lower-affine 下降。

@@ -102,3 +102,21 @@ fn d_aliases() {
 fn d_no_aliases() {
     compare(Style { no_aliases: true, hex: true, address: true, ..Style::default() }, &["-M", "no-aliases"], &Target::default().with(&builtin::D));
 }
+
+/// 缺省 + 十个玄铁模块（同 `as_vs_llvm`）：玄铁的译码、打印全经机器级方言的 op。
+fn xthead() -> Target<'static> {
+    Target::default().with_all(&[
+        &builtin::XTHEADBA, &builtin::XTHEADBB, &builtin::XTHEADBS, &builtin::XTHEADCMO, &builtin::XTHEADCONDMOV,
+        &builtin::XTHEADFMEMIDX, &builtin::XTHEADMAC, &builtin::XTHEADMEMIDX, &builtin::XTHEADMEMPAIR, &builtin::XTHEADSYNC,
+    ])
+}
+
+#[test]
+fn xthead_aliases() {
+    compare(Style { hex: true, address: true, ..Style::default() }, &[], &xthead());
+}
+
+#[test]
+fn xthead_numeric() {
+    compare(Style { numeric: true, hex: true, address: true, ..Style::default() }, &["-M", "numeric"], &xthead());
+}
