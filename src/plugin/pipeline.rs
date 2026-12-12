@@ -4,8 +4,8 @@
 //! 元素是 `op名(子管线)`（嵌套：对这类直接子 op 并行）或 `pass名{k=v …}`；最外层的 `op名(..)` 是根锚点。
 
 use mliruno::pass::{
-    AffineToScf, ArithToLlvm, Canonicalize, CfToLlvm, CommonSubexpressionElimination, DeadCodeElimination, ExpandStridedMetadata, FuncToLlvm, IndexToLlvm, LlvmTypes, MathToLibm, MathToLlvm,
-    MemRefToLlvm, PassManager, ReconcileUnrealizedCasts, RegionSimplify, ScfToCf, UbToLlvm,
+    AffineToScf, ArithToLlvm, Canonicalize, CfToLlvm, CommonSubexpressionElimination, ExpandStridedMetadata, FuncToLlvm, IndexToLlvm, LlvmTypes, MathToLibm, MathToLlvm,
+    MemRefToLlvm, PassManager, ReconcileUnrealizedCasts, RegionSimplify, ScfToCf, TrivialDeadCodeElimination, UbToLlvm,
 };
 
 /// 解析整条管线。
@@ -135,7 +135,7 @@ fn add(pm: PassManager, name: &str, opts: &str) -> Result<PassManager, String> {
         "reconcile-unrealized-casts" => pm.add(ReconcileUnrealizedCasts::new()),
         "canonicalize" => pm.add(Canonicalize::new().region_simplify(region_simplify)),
         "cse" => pm.add(CommonSubexpressionElimination::new()),
-        "dce" => pm.add(DeadCodeElimination::new()),
+        "dce" | "trivial-dce" => pm.add(TrivialDeadCodeElimination::new()),
         _ => return Err(format!("mliruno::pass 没有 pass `{name}`")),
     })
 }

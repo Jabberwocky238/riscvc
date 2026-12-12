@@ -216,7 +216,7 @@ impl<'p> Registry<'p> {
     /// 要不要先经 mliruno::pass 下降：有 `llvm` / `builtin` / 注册的插件方言之外的 op。
     #[must_use]
     pub fn needs_lowering(&self, ssa: &SsaCfg<'_>) -> bool {
-        ssa.all_ops().any(|o| self.foreign(ssa.name(o)))
+        ssa.all_ops().any(|o| self.foreign(ssa.op(o).name()))
     }
 
     /// 在 `ssa` 上原地跑 [`Registry::lowering`]（`lower` 时）与 [`Registry::optimizing`]（有的话），任务交给 `x`。
@@ -237,19 +237,19 @@ impl<'p> Registry<'p> {
     /// 顶层的 op 不在 `builtin.module` 里 ⇒ 挪进一个新建的 `builtin.module`。
     fn wrap_module(cx: PassCx<'_>, ssa: &mut SsaCfg<'_>) {
         let top = ssa.top();
-        let ops: Vec<OpId> = ssa.block_ops(top).collect();
-        if ops.iter().any(|&o| ssa.name(o) == "builtin.module") {
+        let ops: Vec<OpId> = ssa.block(top).ops().collect();
+        if ops.iter().any(|&o| ssa.op(o).name() == "builtin.module") {
             return;
         }
         let mut state = OperationState::default().region();
         state.kind = cx.dialects().kind_of("builtin.module");
         let m = ssa.create(Str::from("builtin.module"), state);
-        let r = ssa.region(m, 0);
-        let body = ssa.add_block(r);
+        let r = ssa.op(m).region(0);
+        let body = ssa.region_mut(r).add_block();
         for o in ops {
-            ssa.move_op(o, At::End(body));
+            ssa.op_mut(o).move_to(At::End(body));
         }
-        ssa.insert(m, At::End(top));
+        ssa.op_mut(m).insert(At::End(top));
     }
 
     /// ⭐ MLIR 文本 ⇒ 内部 IR，单线程（[`ThreadSingle`]）；要并行用 [`Registry::parse_in`]。

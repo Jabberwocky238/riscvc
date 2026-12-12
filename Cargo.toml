@@ -29,7 +29,7 @@ members = [".", "macros"]
 riscvc-macros = { path = "macros", version = "0.1.2", optional = true }
 clap = { version = "4.6.7", features = ["derive"], optional = true }
 # ⭐ mliruno（聚合包，只依赖它一个）：context（IR 数据）、format（方言与 MLIR 文字读写，SsaCfg）、pass（下降）、moremath（执行器）
-mliruno = { version = "=0.3.1", optional = true }
+mliruno = { version = "=0.3.2", optional = true }
 object = { version = "0.37", default-features = false, features = ["write_std", "read_core", "elf", "std"], optional = true }
 # 寄存器分配（Ion）。⚠ 钉死版本：分配结果决定出的每一条 mv，换版本 = 换代码生成的输出，要重新对拍
 regalloc2 = { version = "=0.15.2", optional = true }

@@ -191,9 +191,9 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mlircontext"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "237dcc8e8d43832471940ecde7c66586ee52d1b46c87a2a2f098a9cf524fe194"
+checksum = "1fd9a8a23ba06614559f06e96be53bd6690c08b02aa3cc2f409dfb028adb819b"
 dependencies = [
  "moremath",
  "serde",
@@ -203,9 +203,9 @@ dependencies = [
 
 [[package]]
 name = "mlirformat"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4e1c5b7b2b336f1fdb36cf93f780a84281a3e284eaff2ab17cbf99bd42f42df7"
+checksum = "4a292e9e55e43cf920b03a3b45f6a65055350572fe7d9b0ee5a2b4676b5628ea"
 dependencies = [
  "mlircontext",
  "mlirformat-macros",
@@ -215,9 +215,9 @@ dependencies = [
 
 [[package]]
 name = "mlirformat-macros"
-version = "0.16.1"
+version = "0.16.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b4c2891191534f8570c901b9815a4c42b9372c959e693ed0be287a69f8f15c9"
+checksum = "562ba2fb59bc9587ecc669edd81aa80ee45ea0f071aaa5949e0c4dbfa042babc"
 dependencies = [
  "mlircontext",
  "proc-macro2",
@@ -227,20 +227,22 @@ dependencies = [
 
 [[package]]
 name = "mlirpass"
-version = "0.20.1"
+version = "0.20.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d46e70bb8e01279651aca8a5df2a571fd9aa07818992f4c83968ede5267e96d5"
+checksum = "aaf9941106a8d8f197b847cbb9fad375889b654bba9880ffc8d04ca7a2441690"
 dependencies = [
  "mlircontext",
  "mlirformat",
  "moremath",
+ "regalloc2",
+ "smallvec",
 ]
 
 [[package]]
 name = "mlirtarget"
-version = "0.4.1"
+version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "23c91f45a820790c3d0759ce10813226f111a87489c4da9201864bd6bba4e3cc"
+checksum = "b1118cbc5e12d78902b8a3db54b9d144a77d784346a343c2de4c0611cc934b0b"
 dependencies = [
  "mlircontext",
  "mlirformat",
@@ -249,9 +251,9 @@ dependencies = [
 
 [[package]]
 name = "mliruno"
-version = "0.3.1"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bb6c1d7da92611f4a71088bd35801bc357dbce7f650a8d6ff34ebf78ca9aa99d"
+checksum = "f9af526f4510ce680e435e077f6b2e90328152b3b79ced031773182266dea55f"
 dependencies = [
  "clap",
  "mlircontext",

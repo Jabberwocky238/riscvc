@@ -26,12 +26,12 @@ impl Module {
     /// 已经下降好的 IR（只剩 `llvm` / `builtin` / 插件方言）⇒ 内部 IR。
     pub(crate) fn convert(ssa: &SsaCfg<'_>, reg: &Registry<'_>) -> Result<Self, Error> {
         let mut m = Self::default();
-        for op in ssa.block_ops(ssa.top()) {
+        for op in ssa.block(ssa.top()).ops() {
             // 顶层可以直接是 op，也可以包在 builtin.module 里
-            if ssa.name(op) == "builtin.module" {
-                for &r in ssa.regions(op) {
-                    for &b in ssa.blocks(r) {
-                        for o in ssa.block_ops(b) {
+            if ssa.op(op).name() == "builtin.module" {
+                for &r in ssa.op(op).regions() {
+                    for &b in ssa.region(r).blocks() {
+                        for o in ssa.block(b).ops() {
                             m.top(ssa, o, reg)?;
                         }
                     }
@@ -67,7 +67,7 @@ impl<'x, 'a> Lowering<'x, 'a> {
         self.op.name()
     }
 
-    /// op 所在的 IR 与它的编号：要按 op 结构体读（`ssa.get::<MyOp>(id)`）时用。
+    /// op 所在的 IR 与它的编号：要按 op 结构体读（`ssa.op(id).get::<MyOp>()`）时用。
     #[must_use]
     pub const fn ssa(&self) -> (&'x SsaCfg<'a>, OpId) {
         (self.ssa, self.id)
@@ -121,8 +121,7 @@ impl<'x, 'a> Lowering<'x, 'a> {
     /// 选指令交给认这个名字的扩展模块（[`crate::ext::Module::select`]）。扩展指令的插件方言多半就这一句。
     pub fn custom(&mut self) -> Result<(), Error> {
         let int = |n: &NamedAttr<'_>| Some((String::from(&*n.name), i64::try_from(n.value.as_ref()?.int().ok()?).ok()?));
-        let props = self.op.props().into_iter().flat_map(|p| if let Attribute::Dict(v) = p { v.as_slice() } else { &[] });
-        let attrs = props.chain(self.op.attrs()).filter_map(int).collect();
+        let attrs = self.op.props().iter().chain(self.op.attrs()).filter_map(int).collect();
         let args = self.operands()?;
         let result = match self.results()?[..] {
             [] => None,
@@ -469,7 +468,7 @@ impl Body {
 
 impl Module {
     fn top(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
-        match ssa.name(id) {
+        match ssa.op(id).name() {
             "llvm.func" => self.function(ssa, id, reg),
             "llvm.mlir.global" => self.global(ssa, id, reg),
             "llvm.mlir.alias" => self.alias(ssa, id, reg),
@@ -600,7 +599,7 @@ impl Module {
 
     /// ⚠ 直接读属性、借用函数体，⛔ `to_op::<LLVMFuncOp>()`：它经 serde 把整个函数体深拷贝一遍（大模块里占了转换时间的大头）。
     fn function(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
-        let op = ssa.op(id);
+        let op = ssa.op(id).data();
         let name = String::from(prop(op, "sym_name").and_then(Attr::lit).ok_or_else(|| Error::Parse(String::from("llvm.func 没有名字")))?);
         // 改函数怎么出代码的属性：⛔ 悄悄当普通函数（`interrupt` 要存全部寄存器、`mret` 返回；`naked` 没有序言 / 尾声）
         // passthrough 的每项：`"名字"` 或 `["名字", "值"]`
@@ -641,7 +640,7 @@ impl Module {
             vals: Vec::new(),
             name,
         };
-        if let Some(&body) = op.regions().first().filter(|&&r| !ssa.blocks(r).is_empty()) {
+        if let Some(&body) = op.regions().first().filter(|&&r| !ssa.region(r).blocks().is_empty()) {
             let (blocks, vals) = self.body(ssa, body, reg).map_err(|e| match e {
                 Error::Op { op, why } => Error::Op { op, why: format!("{}：{why}", func.name) },
                 e => e,
@@ -656,21 +655,21 @@ impl Module {
     /// 函数体：先给所有块参数、op 结果编号（MLIR 的块次序不一定是支配次序），再逐条转。
     fn body(&mut self, ssa: &SsaCfg<'_>, region: RegionId, reg: &Registry<'_>) -> Result<(Vec<Block>, Vec<Ty>), Error> {
         let mut b = Body::default();
-        let blks = ssa.blocks(region);
+        let blks = ssa.region(region).blocks();
         for (i, &blk) in blks.iter().enumerate() {
             b.blocks.insert(blk, BlockId(u32::try_from(i).expect("块太多")));
         }
         let mut params = Vec::new();
         for &blk in blks {
-            let mut ps = Vec::with_capacity(ssa.args(blk).len());
-            for &a in ssa.args(blk) {
-                let t = self.ty(ssa.value_type(a))?;
+            let mut ps = Vec::with_capacity(ssa.block(blk).args().len());
+            for &a in ssa.block(blk).args() {
+                let t = self.ty(ssa.value(a).ty())?;
                 ps.push(b.define(a, t));
             }
             params.push(ps);
-            for op in ssa.block_ops(blk) {
-                for &r in ssa.results(op) {
-                    let t = self.ty(ssa.value_type(r))?;
+            for op in ssa.block(blk).ops() {
+                for &r in ssa.op(op).results() {
+                    let t = self.ty(ssa.value(r).ty())?;
                     b.define(r, t);
                 }
             }
@@ -678,11 +677,11 @@ impl Module {
         let mut blocks = Vec::new();
         for (&blk, params) in blks.iter().zip(params) {
             let mut insts = Vec::new();
-            for id in ssa.block_ops(blk) {
-                let name = ssa.name(id);
+            for id in ssa.block(blk).ops() {
+                let name = ssa.op(id).name();
                 let ns = name.split_once('.').map_or(name, |(ns, _)| ns);
                 let dialect = reg.find_dialect(ns).ok_or_else(|| Error::Op { op: String::from(name), why: format!("没有注册 `{ns}` 方言") })?;
-                let mut cx = Lowering { module: self, body: &mut b, ssa, id, op: ssa.op(id), insts: &mut insts };
+                let mut cx = Lowering { module: self, body: &mut b, ssa, id, op: ssa.op(id).data(), insts: &mut insts };
                 dialect.lower(&mut cx).map_err(|e| match e {
                     Error::Parse(why) => Error::Op { op: String::from(name), why },
                     e => e,
@@ -700,8 +699,8 @@ impl Module {
     /// 一条 op ⇒ 内部的 `Op`。
     #[allow(clippy::too_many_lines, reason = "一种 op 一支")]
     fn op(&mut self, ssa: &SsaCfg<'_>, id: OpId, b: &Body, result: Option<ValId>) -> Result<Op, Error> {
-        let op = ssa.op(id);
-        let name = ssa.name(id);
+        let op = ssa.op(id).data();
+        let name = ssa.op(id).name();
         // 第 i 个操作数（⛔ 不预先收成 Vec；缺了报错而不是越界）
         let arg = |i: usize| op.operands().get(i).ok_or_else(|| Error::Parse(format!("少了第 {} 个操作数", i + 1))).and_then(|&v| b.get(v));
         let typed = || Error::Parse(format!("`{name}` 的操作数 / 属性不对"));
@@ -724,15 +723,15 @@ impl Module {
             "llvm.return" => Op::Ret(op.operands().first().map(|&v| b.get(v)).transpose()?),
             "llvm.unreachable" => Op::Unreachable,
             "llvm.br" => {
-                let o = ssa.get::<llvm::BrOp>(id).ok_or_else(typed)?;
+                let o = ssa.op(id).get::<llvm::BrOp>().ok_or_else(typed)?;
                 Op::Br(b.target(o.dest, &o.dest_operands)?)
             }
             "llvm.cond_br" => {
-                let o = ssa.get::<llvm::CondBrOp>(id).ok_or_else(typed)?;
+                let o = ssa.op(id).get::<llvm::CondBrOp>().ok_or_else(typed)?;
                 Op::CondBr(b.get(o.condition)?, b.target(o.true_dest, &o.true_dest_operands)?, b.target(o.false_dest, &o.false_dest_operands)?)
             }
             "llvm.switch" => {
-                let o = ssa.get::<llvm::SwitchOp>(id).ok_or_else(typed)?;
+                let o = ssa.op(id).get::<llvm::SwitchOp>().ok_or_else(typed)?;
                 let bits = self.types.bits(b.vals[b.get(o.value)?.0 as usize]).unwrap_or(32);
                 let values = o.case_values.as_ref().map(|v| Self::dense_ints(v)).transpose()?.unwrap_or_default();
                 let segments = o.case_operand_segments.dense();
@@ -754,14 +753,14 @@ impl Module {
                 arg(1)?,
             ),
             "llvm.alloca" => {
-                let o = ssa.get::<llvm::AllocaOp>(id).ok_or_else(typed)?;
+                let o = ssa.op(id).get::<llvm::AllocaOp>().ok_or_else(typed)?;
                 let ty = self.ty(o.elem_type.ty().ok_or_else(|| Error::Parse(String::from("没有 elem_type")))?)?;
                 Op::Alloca { ty, count: arg(0)?, align: Self::uint(op, "alignment").max(1) }
             }
             "llvm.load" => Op::Load { ptr: arg(0)?, align: Self::uint(op, "alignment"), volatile: flag(op, "volatile_"), atomic: Self::order(op, "ordering") },
             "llvm.store" => Op::Store { val: arg(0)?, ptr: arg(1)?, align: Self::uint(op, "alignment"), volatile: flag(op, "volatile_"), atomic: Self::order(op, "ordering") },
             "llvm.getelementptr" => {
-                let o = ssa.get::<llvm::GEPOp>(id).ok_or_else(typed)?;
+                let o = ssa.op(id).get::<llvm::GEPOp>().ok_or_else(typed)?;
                 let src = self.ty(o.elem_type.ty().ok_or_else(|| Error::Parse(String::from("没有 elem_type")))?)?;
                 let mut dynamic = b.all(&o.dynamic_indices)?.into_iter();
                 let indices = o
@@ -812,7 +811,7 @@ impl Module {
     }
 
     fn call(&mut self, ssa: &SsaCfg<'_>, id: OpId, b: &Body) -> Result<Op, Error> {
-        let o = ssa.get::<llvm::CallOp>(id).ok_or_else(|| Error::Parse(String::from("llvm.call 的操作数 / 属性不对")))?;
+        let o = ssa.op(id).get::<llvm::CallOp>().ok_or_else(|| Error::Parse(String::from("llvm.call 的操作数 / 属性不对")))?;
         let mut operands = b.all(&o.callee_operands)?;
         let callee = match o.callee.as_ref().and_then(Attr::symbol) {
             Some(name) => Callee::Direct(name),
@@ -823,7 +822,7 @@ impl Module {
             Some(t) => self.ty(t)?,
             None => {
                 // 类型取自值本身（op 结构体的类型字段读回时不一定填了）
-                let ret = match ssa.results(id).first() {
+                let ret = match ssa.op(id).results().first() {
                     Some(&r) => b.vals[b.get(r)?.0 as usize],
                     None => Types::VOID,
                 };
@@ -1050,7 +1049,7 @@ impl Module {
 
     /// ⚠ 同 [`Self::function`]：直接读属性，⛔ `to_op`（`value` 可能是几 MB 的 dense 常量，serde 会整个拷一遍）。
     fn global(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
-        let op = ssa.op(id);
+        let op = ssa.op(id).data();
         let name = String::from(prop(op, "sym_name").and_then(Attr::lit).unwrap_or_default());
         // llvm.used / llvm.compiler.used / llvm.global_ctors 一类（appending）：只给优化器 / 链接器看，⛔ 不出数据
         if name.starts_with("llvm.") {
@@ -1058,7 +1057,7 @@ impl Module {
         }
         let ty = self.ty(prop(op, "global_type").and_then(Attr::ty).ok_or_else(|| Error::Parse(format!("{name}：没有 global_type")))?)?;
         let linkage = Self::linkage(prop(op, "linkage"));
-        let region = op.regions().first().copied().filter(|&r| !ssa.blocks(r).is_empty());
+        let region = op.regions().first().copied().filter(|&r| !ssa.region(r).blocks().is_empty());
         let init = match (prop(op, "value"), region) {
             (Some(v), _) => Some(self.constant(v, ty)?),
             (None, Some(r)) => Some(self.initializer(ssa, r, reg)?),
@@ -1080,7 +1079,7 @@ impl Module {
     }
 
     fn alias(&mut self, ssa: &SsaCfg<'_>, id: OpId, reg: &Registry<'_>) -> Result<(), Error> {
-        let op = ssa.op(id);
+        let op = ssa.op(id).data();
         let &region = op.regions().first().ok_or_else(|| Error::Op { op: String::from("llvm.mlir.alias"), why: String::from("没有初值区域") })?;
         let target = self.initializer(ssa, region, reg)?;
         self.aliases.push(Alias {
